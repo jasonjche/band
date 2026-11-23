@@ -45,6 +45,23 @@ public struct HRWindowStats: Sendable, Equatable {
     public init(n: Int, avg: Double?, max: Int?) { self.n = n; self.avg = avg; self.max = max }
 }
 
+/// Aggregate HR-zone counts over a time window. Result of [WhoopStore.hrZoneCounts], not a table.
+/// Aggregates directly in SQLite so workout-list reconciliation never materialises 1 Hz rows.
+public struct HRZoneCounts: Sendable, Equatable {
+    public let n: Int
+    public let minutes: Int
+    public let z1: Int
+    public let z2: Int
+    public let z3: Int
+    public let z4: Int
+    public let z5: Int
+
+    public init(n: Int, minutes: Int, z1: Int, z2: Int, z3: Int, z4: Int, z5: Int) {
+        self.n = n; self.minutes = minutes
+        self.z1 = z1; self.z2 = z2; self.z3 = z3; self.z4 = z4; self.z5 = z5
+    }
+}
+
 extension WhoopStore {
     /// Shared decoder, JSONDecoder is stateless across decodes and was previously allocated once
     /// per event row. Battery events are dense (~every 8 min), so a multi-year read decodes
@@ -388,6 +405,97 @@ extension WhoopStore {
                                  secondaryId, from, to, secondaryId, from, to])
             else { return HRWindowStats(n: 0, avg: nil, max: nil) }
             return HRWindowStats(n: row["n"], avg: row["avg"], max: row["max"])
+        }
+    }
+
+    /// Aggregate HR samples into five `[lower, nextLower)` zones plus distinct covered minutes over
+    /// `[from, to]` directly in SQLite. Mirrors [hrWindowStats] deduplication (`primaryId` wins per
+    /// second, measured HR wins over PPG fallback) without materialising per-second rows.
+    public func hrZoneCounts(primaryId: String, secondaryId: String,
+                             from: Int, to: Int,
+                             lowerBounds: [Double]) async throws -> HRZoneCounts {
+        guard lowerBounds.count == 5, to > from else {
+            return HRZoneCounts(n: 0, minutes: 0, z1: 0, z2: 0, z3: 0, z4: 0, z5: 0)
+        }
+        let b0 = lowerBounds[0], b1 = lowerBounds[1], b2 = lowerBounds[2],
+            b3 = lowerBounds[3], b4 = lowerBounds[4]
+        return try syncRead { db in
+            let singleDevice = primaryId == secondaryId
+            let hasPpgPrimary = try ReadFetch.hasPpgHr(db: db, deviceId: primaryId, from: from, to: to)
+            let hasPpgSecondary: Bool
+            if singleDevice {
+                hasPpgSecondary = false
+            } else {
+                hasPpgSecondary = try ReadFetch.hasPpgHr(db: db, deviceId: secondaryId, from: from, to: to)
+            }
+            let sql: String
+            let arguments: StatementArguments
+            let selectHead = """
+                SELECT COUNT(*) AS n,
+                       COUNT(DISTINCT (ts - ?) / 60) AS minutes,
+                       COALESCE(SUM(CASE WHEN bpm >= ? AND bpm < ? THEN 1 ELSE 0 END), 0) AS z1,
+                       COALESCE(SUM(CASE WHEN bpm >= ? AND bpm < ? THEN 1 ELSE 0 END), 0) AS z2,
+                       COALESCE(SUM(CASE WHEN bpm >= ? AND bpm < ? THEN 1 ELSE 0 END), 0) AS z3,
+                       COALESCE(SUM(CASE WHEN bpm >= ? AND bpm < ? THEN 1 ELSE 0 END), 0) AS z4,
+                       COALESCE(SUM(CASE WHEN bpm >= ? THEN 1 ELSE 0 END), 0) AS z5
+                """
+            if singleDevice && !hasPpgPrimary {
+                sql = """
+                    \(selectHead)
+                    FROM hrSample
+                    WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                    """
+                arguments = [from, b0, b1, b1, b2, b2, b3, b3, b4, b4,
+                             primaryId, from, to]
+            } else if !hasPpgPrimary && !hasPpgSecondary {
+                sql = """
+                    \(selectHead)
+                    FROM (
+                        SELECT ts, MIN(pri), bpm FROM (
+                            SELECT ts, bpm, 0 AS pri FROM hrSample
+                            WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                            UNION ALL
+                            SELECT ts, bpm, 1 FROM hrSample
+                            WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                        ) GROUP BY ts
+                    )
+                    """
+                arguments = [from, b0, b1, b1, b2, b2, b3, b3, b4, b4,
+                             primaryId, from, to, secondaryId, from, to]
+            } else {
+                sql = """
+                    \(selectHead)
+                    FROM (
+                        SELECT ts, MIN(pri), bpm FROM (
+                            SELECT ts, bpm, 0 AS pri FROM hrSample
+                            WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                            UNION ALL
+                            SELECT p.ts, CAST(ROUND(p.bpm) AS INTEGER), 0 FROM ppgHrSample p
+                            WHERE p.deviceId = ? AND p.ts >= ? AND p.ts <= ?
+                              AND NOT EXISTS (SELECT 1 FROM hrSample h
+                                              WHERE h.deviceId = p.deviceId AND h.ts = p.ts)
+                            UNION ALL
+                            SELECT ts, bpm, 1 FROM hrSample
+                            WHERE deviceId = ? AND ts >= ? AND ts <= ?
+                            UNION ALL
+                            SELECT p.ts, CAST(ROUND(p.bpm) AS INTEGER), 1 FROM ppgHrSample p
+                            WHERE p.deviceId = ? AND p.ts >= ? AND p.ts <= ?
+                              AND NOT EXISTS (SELECT 1 FROM hrSample h
+                                              WHERE h.deviceId = p.deviceId AND h.ts = p.ts)
+                        ) GROUP BY ts
+                    )
+                    """
+                arguments = [from, b0, b1, b1, b2, b2, b3, b3, b4, b4,
+                             primaryId, from, to, primaryId, from, to,
+                             secondaryId, from, to, secondaryId, from, to]
+            }
+            guard let row = try Row.fetchOne(db, sql: sql, arguments: arguments) else {
+                return HRZoneCounts(n: 0, minutes: 0, z1: 0, z2: 0, z3: 0, z4: 0, z5: 0)
+            }
+            return HRZoneCounts(
+                n: row["n"], minutes: row["minutes"],
+                z1: row["z1"], z2: row["z2"], z3: row["z3"], z4: row["z4"], z5: row["z5"]
+            )
         }
     }
 

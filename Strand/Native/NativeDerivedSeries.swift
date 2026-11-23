@@ -75,10 +75,10 @@ enum NativeDerivedSeries {
         let bouts = inputs.bouts
         let baselines = inputs.baselines
         let from = Int(calendar.startOfDay(for: dayStart).timeIntervalSince1970)
-        let to = from + 86_400
         // Today's HR frontier belongs in the fingerprint: a 7:15 AM cache must miss at 9:50 AM
         // when new samples arrive. Historical days stay O(1) once fetched.
         let liveDay = dayKey == NativeDayLogic.logicalToday()
+        let to = liveDay ? min(from + 86_400, Int(Date().timeIntervalSince1970)) : from + 86_400
         var buckets: [HRBucket] = []
         var fingerprint = inputs.fingerprint
         if liveDay {
@@ -195,9 +195,7 @@ enum NativeDerivedSeries {
                 repo: repo, dayKey: key, dayStart: start, days: days,
                 sleeps: sleeps, workouts: workouts, calendar: calendar, force: force
             )
-            if let sleep = sleeps.last(where: {
-                NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == key
-            }) {
+            if let sleep = NativeDayLogic.mainSleep(in: sleeps, for: key) {
                 let sleepStart = Date(timeIntervalSince1970: TimeInterval(sleep.effectiveStartTs))
                 let sleepEnd = Date(timeIntervalSince1970: TimeInterval(sleep.endTs))
                 _ = await overnightHeart(
@@ -226,9 +224,7 @@ enum NativeDerivedSeries {
         sleeps: [CachedSleepSession],
         workouts: [WorkoutRow]
     ) -> StressInputs {
-        let sleep = sleeps.last {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
-        }
+        let sleep = NativeDayLogic.mainSleep(in: sleeps, for: dayKey)
         let sleepStart = sleep.map { Date(timeIntervalSince1970: TimeInterval($0.effectiveStartTs)) }
         let sleepEnd = sleep.map { Date(timeIntervalSince1970: TimeInterval($0.endTs)) }
         let bouts: [(start: Date, end: Date)] = workouts.compactMap { row in

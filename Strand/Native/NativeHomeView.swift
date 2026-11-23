@@ -277,7 +277,7 @@ struct NativeHomeView: View {
                     )
                 }
                 ToolbarItem(placement: .automatic) {
-                    HomeStrapStatus(isPullRefreshing: isPullRefreshing)
+                    HomeStrapStatus(isPullRefreshing: isPullRefreshing, stacked: false)
                 }
                 #endif
             }
@@ -298,7 +298,10 @@ struct NativeHomeView: View {
             NativeChrome.stack {
                 #if os(iOS)
                 // Streak leading, stepper centred, strap status trailing (WHOOP header).
-                ZStack {
+                // Equal-width side slots keep the stepper centred while making overlap impossible.
+                HStack(spacing: HomeDateStepperLayout.strapGutter) {
+                    HomeStreakBadge(count: sleepStreak)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     HomeDateStepper(
                         title: HomeDayTitle.text(for: selectedDay),
                         canGoBack: canGoBack,
@@ -307,11 +310,9 @@ struct NativeHomeView: View {
                         onForward: { shiftDay(1) },
                         onTitleTap: { showingCalendar = true }
                     )
-                    HStack {
-                        HomeStreakBadge(count: sleepStreak)
-                        Spacer(minLength: 0)
-                        HomeStrapStatus(isPullRefreshing: isPullRefreshing)
-                    }
+                    .layoutPriority(1)
+                    HomeStrapStatus(isPullRefreshing: isPullRefreshing)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .frame(maxWidth: .infinity)
                 #endif
@@ -682,19 +683,23 @@ enum HomeDayNav {
 /// Compact stepper: two circular chevrons plus a tappable title. Fits beside strap status on 393 pt.
 enum HomeDateStepperLayout {
     static let chevronSize: CGFloat = 44
-    static let titleMinWidth: CGFloat = 96
-    static let spacing: CGFloat = 6
+    static let titleMinWidth: CGFloat = 84
+    static let spacing: CGFloat = 0
     static let strapGutter: CGFloat = 8
-    static let capsulePaddingH: CGFloat = 10
+    static let capsulePaddingH: CGFloat = 4
     /// Minimum tappable height for the glass date capsule.
     static let hitHeight: CGFloat = 44
-    /// Flame + a two-digit count. Overlay; the stepper stays centred.
+    /// Flame + a two-digit count.
     static let streakWidth: CGFloat = 44
+    /// Stacked battery + syncing status width on iOS.
+    static let strapStackedWidth: CGFloat = 68
     /// Capsule padding + chevrons + title. Leaves room for streak and strap on iPhone 15 (393 pt).
     static var compactWidth: CGFloat {
         capsulePaddingH + chevronSize + spacing + titleMinWidth + spacing + chevronSize + capsulePaddingH
     }
     static let iphone15Width: CGFloat = 393
+    /// Usable width inside `NativeStack`'s 16 pt horizontal margins on iPhone 15.
+    static let iphone15ContentWidth: CGFloat = iphone15Width - 32
 }
 
 struct HomeDateStepper: View {
@@ -1581,6 +1586,7 @@ struct HomeStreakBadge: View {
                 .font(.body.weight(.semibold))
                 .monospacedDigit()
         }
+        .lineLimit(1)
         .foregroundStyle(NativeChrome.activity)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(count) day sleep streak")
@@ -2047,10 +2053,11 @@ enum NativeHomeCharts {
         )
     }
 
-    /// Last sample if the series exists, else the daily HRV/RHR score, else nil. Never 1.0 or 0 as a stand-in.
+    /// Last sample if the series exists, else today's daily HRV/RHR score, else nil. Never borrows an older day or invents 1.0/0.
     static func stressLevel(hours: [NativeHourPoint], days: [DailyMetric], todayKey: String) -> Double? {
         // Latest reading at or before now, so the tile and the clipped chart end on the same point.
-        hours.last(where: { $0.time <= Date() })?.value ?? stress(days, todayKey: todayKey).last?.value
+        let daily = stress(days, todayKey: todayKey).last { $0.key == todayKey }?.value
+        return hours.last(where: { $0.time <= Date() })?.value ?? daily
     }
 
     /// NativeStressMonitor calls this when `sampleHours` is empty. Returns nothing so Home
@@ -2127,6 +2134,7 @@ private struct NativeHomeEnvSink: View {
 /// Pull-to-refresh and an in-flight offload show "Syncing…"; a connected strap then flashes "Synced".
 struct HomeStrapStatus: View {
     var isPullRefreshing: Bool = false
+    var stacked: Bool = true
     @State private var connected = false
     @State private var batteryPct: Double?
     @State private var charging: Bool?
@@ -2170,29 +2178,63 @@ struct HomeStrapStatus: View {
         }
     }
 
-    var body: some View {
-        HStack(spacing: 6) {
-            switch mode {
-            case .syncing:
-                ProgressView()
-                    .controlSize(.small)
-                Text("Syncing…")
-                    .font(.footnote.weight(.medium))
-            case .synced:
-                Text("Synced")
-                    .font(.footnote.weight(.medium))
-            case .idle:
-                EmptyView()
-            }
-            if let percent {
-                HStack(spacing: 3) {
-                    Text("\(percent)%")
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                    Image(systemName: symbol(percent))
-                        .font(.footnote)
+    @ViewBuilder private var syncReadout: some View {
+        switch mode {
+        case .syncing:
+            HStack(spacing: stacked ? 3 : 6) {
+                if stacked {
+                    ProgressView()
+                        .scaleEffect(0.65)
+                        .frame(width: 12, height: 12)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
                 }
-                .foregroundStyle(batteryColor(percent: percent))
+                Text("Syncing…")
+                    .font(stacked ? .caption2.weight(.medium) : .footnote.weight(.medium))
+                    .foregroundStyle(stacked ? .secondary : .primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        case .synced:
+            Text("Synced")
+                .font(stacked ? .caption2.weight(.medium) : .footnote.weight(.medium))
+                .foregroundStyle(stacked ? .secondary : .primary)
+                .lineLimit(1)
+        case .idle:
+            EmptyView()
+        }
+    }
+
+    private func batteryReadout(_ percent: Int) -> some View {
+        HStack(spacing: 3) {
+            Text("\(percent)%")
+                .font(.footnote.weight(.medium))
+                .monospacedDigit()
+            Image(systemName: symbol(percent))
+                .font(.footnote)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .foregroundStyle(batteryColor(percent: percent))
+    }
+
+    var body: some View {
+        Group {
+            if stacked {
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let percent {
+                        batteryReadout(percent)
+                    }
+                    syncReadout
+                }
+            } else {
+                HStack(spacing: 6) {
+                    syncReadout
+                    if let percent {
+                        batteryReadout(percent)
+                    }
+                }
             }
         }
         .accessibilityElement(children: .ignore)

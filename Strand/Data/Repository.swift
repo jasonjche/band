@@ -236,8 +236,32 @@ final class Repository: ObservableObject {
     /// instant the strap trace covers the window, recomputed from the SAME samples the graph/zones use, so
     /// per-workout Effort can never read blank while the day total counted it. Honest: only filled when the
     /// window is genuinely dense (the same minSamples gate the HR reconcile uses); never fabricated.
-    struct StrainProfile: Sendable { let hrMax: Double; let sex: String }
+    struct StrainProfile: Sendable, Equatable {
+        let hrMax: Double
+        let sex: String
+        let customHRZoneLowerBounds: [Double]?
+        init(hrMax: Double, sex: String, customHRZoneLowerBounds: [Double]? = nil) {
+            self.hrMax = hrMax
+            self.sex = sex
+            self.customHRZoneLowerBounds = customHRZoneLowerBounds
+        }
+    }
     var strainProfile: StrainProfile?
+
+    /// Display HR zone set matching `NativeActivityPage` (Karvonen HRR from recent median RHR,
+    /// or personalized thresholds when configured).
+    func displayZoneSet(for profile: StrainProfile) -> HRZoneSet {
+        let restingHR = HRZones.medianRestingHR(days.compactMap(\.restingHr))
+            ?? BandStrain.defaultRestingHR
+        return HRZones.zones(
+            maxHR: profile.hrMax,
+            restingHR: restingHR,
+            customLowerBounds: profile.customHRZoneLowerBounds
+        )
+    }
+
+    private var reconciledZonesCacheVersion = ""
+    private var reconciledZonesCache: [String: String?] = [:]
 
     /// Emit one Workouts & GPS test-mode line iff the mode is on and a sink is wired. The cheap
     /// `TestCentre.active(.workouts)` gate is checked BEFORE `build()` runs, so the string is never
@@ -1436,6 +1460,13 @@ final class Repository: ObservableObject {
     /// recording strap banked rather than the day-level active ∪ canonical. Order is precedence.
     func hrSamples(deviceIds: [String], from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {
         guard let store = await ensureStore(), !deviceIds.isEmpty else { return [] }
+        return await Self.readHrSamples(store: store, deviceIds: deviceIds, from: from, to: to, limit: limit)
+    }
+
+    nonisolated private static func readHrSamples(
+        store: WhoopStore, deviceIds: [String], from: Int, to: Int, limit: Int
+    ) async -> [HRSample] {
+        guard !deviceIds.isEmpty else { return [] }
         guard deviceIds.count > 1 else {
             return (try? await store.hrSamples(deviceId: deviceIds[0], from: from, to: to,
                                                limit: limit)) ?? []
@@ -1842,7 +1873,7 @@ final class Repository: ObservableObject {
     /// night) does it fall back to reshaping the stored summary (`SleepWindowReclip`). Refreshes so the
     /// hero re-reads the corrected night immediately.
     func editSleepTimes(detectedStartTs: Int, oldEndTs: Int, storedStagesJSON: String?,
-                        newStartTs: Int, newEndTs: Int) async {
+                        newStartTs: Int, newEndTs: Int, oldStartTs: Int? = nil) async {
         guard let store = await ensureStore() else { return }
         // #940 belt-and-braces: never persist a future-ending or inverted corrected window, whatever
         // the UI sent. The editor's own guards (past-bounded bed picker + cross-midnight auto-correct
@@ -1857,7 +1888,8 @@ final class Repository: ObservableObject {
         // a sync has imported this window , the latter then self-heals on the next post-sync
         // `analyzeRecent` (see `selfHealEditedStages`), which re-derives the real stages once raw lands.
         let stagesJSON = await restageFromRaw(start: safeStartTs, end: safeEndTs)
-            ?? SleepWindowReclip.reclip(stagesJSON: storedStagesJSON, sessionStart: detectedStartTs,
+            ?? SleepWindowReclip.reclip(stagesJSON: storedStagesJSON,
+                                        sessionStart: oldStartTs ?? detectedStartTs,
                                         oldEnd: oldEndTs, newStart: safeStartTs, newEnd: safeEndTs)
         // Apply to the source that actually OWNS this block, resolved against every namespace the Sleep
         // tab can display (computed precedence preserved by ordering). Stop at the first source that
@@ -3183,113 +3215,160 @@ final class Repository: ObservableObject {
         // path materialises no rows at all and there is nothing left to reduce off-main — which retired the
         // `reduceWorkoutHr` helper this comment used to describe. Rows are read only for a strain fill.
         let readChunk = 8
+        let strainProfile = self.strainProfile
+        let zoneSet = strainProfile.map { displayZoneSet(for: $0) }
+        let zoneVersion = "\(zoneSet?.zones.map(\.lower) ?? [])"
+        if reconciledZonesCacheVersion != zoneVersion {
+            reconciledZonesCacheVersion = zoneVersion
+            reconciledZonesCache = [:]
+        }
+        let recentCutoff = Int(Date().timeIntervalSince1970) - 86_400
+        let seq = refreshSeq
+        func zoneCacheKey(for row: WorkoutRow) -> String {
+            let base = "\(row.startTs)|\(row.endTs)|\(row.sport)|\(row.source)"
+            return row.endTs >= recentCutoff ? "\(base)|\(seq)" : base
+        }
 
         // Phase 1 , resolve eligibility + spend the `cap` budget in ORIGINAL row order, exactly as the old
         // sequential loop did. Only these indices get a trace read; everything else passes through verbatim.
-        // (Strap-native is recomputed in Phase 3 from the same `classify`, so it isn't carried here.)
+        // Rows missing `zonesJSON` (manual, auto-saved, live, Apple Health) backfill their zone split via
+        // a single SQLite aggregate (`store.hrZoneCounts`) cached across refreshes so first paint stays O(1).
         var budget = cap
-        var eligibleIndices: [Int] = []
+        var eligible: [(index: Int, needsHr: Bool, needsZones: Bool)] = []
         for (i, row) in rows.enumerated() {
+            guard row.endTs > row.startTs else { continue }
             let cls = WorkoutSource.classify(row.source)
             let strapNative = cls == .manual || cls == .detected
-            // #961: a strap-native row whose Effort (strain) is nil is ALSO eligible even when its avgHr is
-            // already present, so a session that ended with an HR but no strain (sparse live HR at save)
-            // still gets its Effort backfilled once the strap trace covers the window. Needs the injected
-            // profile; without it the strain fill is skipped and eligibility is unchanged from before.
             let needsStrainFill = strapNative && row.strain == nil && strainProfile != nil
-            guard row.endTs > row.startTs, budget > 0,
-                  strapNative || row.avgHr == nil || needsStrainFill else { continue }
+            let needsHr = strapNative || row.avgHr == nil || needsStrainFill
+            let hasStoredZones = WorkoutZones.percents(row.zonesJSON) != nil
+            let cacheKey = zoneCacheKey(for: row)
+            let needsZones = zoneSet != nil && !hasStoredZones && !WorkoutCatalog.isRecovery(row.sport)
+                && reconciledZonesCache[cacheKey] == nil
+            guard budget > 0, needsHr || needsZones else { continue }
             budget -= 1
-            eligibleIndices.append(i)
+            eligible.append((index: i, needsHr: needsHr, needsZones: needsZones))
         }
 
         // Phase 2 , read each eligible window with BOUNDED concurrency (chunks of `readChunk`) and reduce it
-        // OFF the main actor, then return only PLAIN Ints (index, avg, peak) from the child tasks. Keeping the
-        // `WorkoutRow` build out of the group means only Sendable scalars cross the task boundary; the row is
-        // rebuilt on the main actor in Phase 3. The samples are the very ones the graph + zones + effort use
-        // (strap deviceId, COALESCEd PPG fallback). Keyed by row index so reassembly stays in original order.
-        // #961: capture the injected profile ONCE (a Sendable scalar pair) so each child task can compute a
-        // backfill strain off the main actor. nil ⇒ no fill, and the strain slot always comes back nil.
-        let strainProfile = self.strainProfile
-        var reduced: [Int: (avg: Int, peak: Int, strain: Double?)] = [:]
-        for chunkStart in stride(from: 0, to: eligibleIndices.count, by: readChunk) {
-            let chunk = eligibleIndices[chunkStart..<min(chunkStart + readChunk, eligibleIndices.count)]
-            await withTaskGroup(of: (index: Int, avg: Int, peak: Int, strain: Double?)?.self) { group in
-                for idx in chunk {
-                    let startTs = rows[idx].startTs
-                    let endTs = rows[idx].endTs
-                    // Only strap-native rows still missing a strain get one computed (the fill target); an
-                    // imported row, or one that already has a strain, returns nil for the slot and keeps its
-                    // own. Resolve this on the main actor (WorkoutSource.classify) and capture the plain Bool,
-                    // so the child task crosses only Sendable scalars.
-                    let cls = WorkoutSource.classify(rows[idx].source)
-                    let wantStrain = (cls == .manual || cls == .detected) && rows[idx].strain == nil
-                        && ActivityScoring.contributesActivityStrain(rows[idx].sport)
-                    // #510: read HR under the workout's OWN recording strap, not a single active id. A detected
-                    // row's `source` IS its computed strap id ("<base>-noop"), so a bout auto-detected on a 2nd
-                    // WHOOP reads "<base>" instead of the active strap's empty window. Resolved on the main actor;
-                    // only the resulting Sendable String crosses into the task.
-                    let hrIds = Self.workoutHrDeviceIds(source: rows[idx].source, activeStrapId: deviceId,
+        // OFF the main actor, returning only Sendable scalars across the task boundary.
+        struct Reduction: Sendable {
+            var index: Int
+            var hr: (avg: Int, peak: Int, strain: Double?)?
+            var computedZones: Bool
+            var zonesJSON: String?
+        }
+        var reduced: [Int: Reduction] = [:]
+        for chunkStart in stride(from: 0, to: eligible.count, by: readChunk) {
+            let chunk = eligible[chunkStart..<min(chunkStart + readChunk, eligible.count)]
+            await withTaskGroup(of: Reduction?.self) { group in
+                for item in chunk {
+                    let idx = item.index
+                    let row = rows[idx]
+                    let startTs = row.startTs
+                    let endTs = row.endTs
+                    let sport = row.sport
+                    let cls = WorkoutSource.classify(row.source)
+                    let wantStrain = (cls == .manual || cls == .detected) && row.strain == nil
+                        && ActivityScoring.contributesActivityStrain(sport)
+                    let hrIds = Self.workoutHrDeviceIds(source: row.source, activeStrapId: deviceId,
                                                         importedIds: importedReadIds)
+                    let needsHr = item.needsHr
+                    let needsZones = item.needsZones
                     group.addTask { [hrIds] in
-                        // #836: aggregate in SQLite over the WHOLE window instead of reducing up to 8000
-                        // materialised rows. The old read capped at 8000, so a workout longer than ~2h13m
-                        // at 1 Hz reported the mean of its FIRST 8000 samples as the session average — wrong
-                        // on its own terms, and divergent from Kotlin, which aggregates the lot. This also
-                        // makes the common path (no strain fill) read no rows at all, which is strictly
-                        // better for the #833 freeze this function exists to avoid.
-                        guard let stats = try? await store.hrWindowStats(
-                                  primaryId: hrIds[0],
-                                  secondaryId: hrIds.count > 1 ? hrIds[1] : hrIds[0],
-                                  from: startTs, to: endTs),
-                              stats.n >= minSamples,
-                              let mean = stats.avg, let peak = stats.max else { return nil }
-                        let avg = Int(mean.rounded())
-                        // #961: recompute Effort from the SAME samples the graph/zones use, off-main. Uses the
-                        // app's StrainScorer with the injected HRmax + sex so it matches endWorkout's own score;
-                        // StrainScorer returns nil on a still-too-thin window (never a fabricated number).
-                        // Reads rows ONLY for this — StrainScorer needs the series, not an aggregate. The 8000
-                        // cap stays here: it bounds the strain window, not the average. (Kotlin does the same.)
-                        let strain: Double?
-                        if wantStrain, let p = strainProfile {
-                            let samples = (try? await store.hrSamples(deviceId: hrIds[0],
-                                                                      from: startTs, to: endTs,
-                                                                      limit: 8000)) ?? []
-                            if AppBrand.isPersonalBuild {
-                                strain = NativeStrain.score(samples, maxHR: p.hrMax,
-                                                            restingHR: BandStrain.defaultRestingHR)
+                        var hrResult: (avg: Int, peak: Int, strain: Double?)? = nil
+                        if needsHr,
+                           let stats = try? await store.hrWindowStats(
+                               primaryId: hrIds[0],
+                               secondaryId: hrIds.count > 1 ? hrIds[1] : hrIds[0],
+                               from: startTs, to: endTs),
+                           stats.n >= minSamples,
+                           let mean = stats.avg, let peak = stats.max {
+                            let avg = Int(mean.rounded())
+                            let strain: Double?
+                            if wantStrain, let p = strainProfile {
+                                let samples = (try? await store.hrSamples(deviceId: hrIds[0],
+                                                                          from: startTs, to: endTs,
+                                                                          limit: 8000)) ?? []
+                                if AppBrand.isPersonalBuild {
+                                    strain = NativeStrain.score(samples, maxHR: p.hrMax,
+                                                                restingHR: BandStrain.defaultRestingHR)
+                                } else {
+                                    strain = StrainScorer.strain(samples, maxHR: p.hrMax,
+                                                    method: PuffinExperiment.effortMethod, sex: p.sex)
+                                }
                             } else {
-                                strain = StrainScorer.strain(samples, maxHR: p.hrMax,
-                                                method: PuffinExperiment.effortMethod, sex: p.sex)
+                                strain = nil
                             }
-                        } else {
-                            strain = nil
+                            hrResult = (avg: avg, peak: peak, strain: strain)
                         }
-                        return (index: idx, avg: avg, peak: peak, strain: strain)
+                        var zonesJSON: String? = nil
+                        if needsZones, let zs = zoneSet {
+                            let lowerBounds = zs.zones.map(\.lower)
+                            let counts = try? await store.hrZoneCounts(
+                                primaryId: hrIds[0],
+                                secondaryId: hrIds.count > 1 ? hrIds[1] : hrIds[0],
+                                from: startTs, to: endTs,
+                                lowerBounds: lowerBounds
+                            )
+                            let totalMinutes = max(1, (endTs - startTs + 59) / 60)
+                            let coverage = counts.map { Double($0.minutes) / Double(totalMinutes) } ?? 0
+                            if let counts, coverage >= WorkoutHeartRateSelection.coverageThreshold {
+                                zonesJSON = WorkoutZones.encode(counts: counts)
+                            } else if let apple = AppleWorkoutHRStore.load(startTs: startTs, sport: sport),
+                                      !apple.isEmpty {
+                                zonesJSON = WorkoutZones.encode(from: apple, zoneSet: zs)
+                            } else if let counts, counts.n > 0 {
+                                zonesJSON = WorkoutZones.encode(counts: counts)
+                            }
+                        }
+                        guard hrResult != nil || needsZones else { return nil }
+                        return Reduction(
+                            index: idx, hr: hrResult,
+                            computedZones: needsZones, zonesJSON: zonesJSON
+                        )
                     }
                 }
                 for await result in group {
-                    if let r = result { reduced[r.index] = (avg: r.avg, peak: r.peak, strain: r.strain) }
+                    if let r = result {
+                        reduced[r.index] = r
+                        if r.computedZones {
+                            let row = rows[r.index]
+                            reconciledZonesCache[zoneCacheKey(for: row)] = r.zonesJSON
+                        }
+                    }
                 }
             }
         }
 
-        // Phase 3 , reassemble in ORIGINAL order. For an eligible row that cleared `minSamples` apply the
-        // off-main reduction (strap-native → trace IS the source: override avg + max; imported → fill avg,
-        // keep imported max). Every other row passes through verbatim. Byte-identical to the old loop's row.
+        // Phase 3 , reassemble in ORIGINAL order.
         return zip(rows.indices, rows).map { i, row in
-            guard let r = reduced[i] else { return row }
+            let r = reduced[i]
+            let hasStoredZones = WorkoutZones.percents(row.zonesJSON) != nil
+            let cacheKey = zoneCacheKey(for: row)
+            let filledZones: String? = {
+                guard zoneSet != nil, !hasStoredZones, !WorkoutCatalog.isRecovery(row.sport) else {
+                    return nil
+                }
+                return r?.zonesJSON ?? reconciledZonesCache[cacheKey].flatMap { $0 }
+            }()
+            guard r?.hr != nil || filledZones != nil else { return row }
             let cls = WorkoutSource.classify(row.source)
             let strapNative = cls == .manual || cls == .detected
-            let newMax = strapNative ? r.peak : (row.maxHr ?? r.peak)
-            // #961: FILL a nil Effort from the recomputed strain (never override a stored one). Display-only,
-            // like the avg/max reconcile , the workout-PK upsert would wipe it, and the backend rescore
-            // persists the durable value on the next analyze tick.
-            let newStrain = row.strain ?? r.strain
-            return WorkoutRow(startTs: row.startTs, endTs: row.endTs, sport: row.sport,
-                              source: row.source, durationS: row.durationS, energyKcal: row.energyKcal,
-                              avgHr: r.avg, maxHr: newMax, strain: newStrain, distanceM: row.distanceM,
-                              zonesJSON: row.zonesJSON, notes: row.notes, steps: row.steps)
+            let newAvg = r?.hr?.avg ?? row.avgHr
+            let newMax = r?.hr.map { strapNative ? $0.peak : (row.maxHr ?? $0.peak) } ?? row.maxHr
+            let newStrain = row.strain ?? r?.hr?.strain
+            let newZones = hasStoredZones ? row.zonesJSON : (filledZones ?? row.zonesJSON)
+            let updated = WorkoutRow(
+                startTs: row.startTs, endTs: row.endTs, sport: row.sport,
+                source: row.source, durationS: row.durationS, energyKcal: row.energyKcal,
+                avgHr: newAvg, maxHr: newMax, strain: newStrain, distanceM: row.distanceM,
+                zonesJSON: newZones, notes: row.notes, steps: row.steps
+            )
+            if let newZones, !hasStoredZones, let parsed = Self.parseZonesJSON(newZones) {
+                zonesByRowId[Self.workoutZoneCacheKey(updated)] = parsed
+            }
+            return updated
         }
     }
 
@@ -3737,6 +3816,7 @@ final class Repository: ObservableObject {
             !stale.contains { $0.startTs == row.startTs && $0.endTs == row.endTs }
         }
         var tokens = Set(keptAuto.map { Self.autoSavedToken(startTs: $0.startTs, endTs: $0.endTs) })
+        let zoneSet = strainProfile.map { displayZoneSet(for: $0) }
         for w in keep {
             let token = Self.autoDetectToken(w)
             if tokens.contains(token) { continue }
@@ -3745,9 +3825,19 @@ final class Repository: ObservableObject {
                 continue
             }
             let start = Date(timeIntervalSince1970: TimeInterval(w.startSec))
-            guard let row = WorkoutSource.buildManualRow(start: start, durationMin: max(1, w.durationMin),
-                                                         sport: "Activity", avgHr: w.avgBpm,
-                                                         energyKcal: nil) else { continue }
+            guard let base = WorkoutSource.buildManualRow(start: start, durationMin: max(1, w.durationMin),
+                                                          sport: "Activity", avgHr: w.avgBpm,
+                                                          energyKcal: nil) else { continue }
+            let boutZones: String? = zoneSet.flatMap { zs in
+                let boutSamples = samples.filter { $0.ts >= w.startSec && $0.ts <= w.endSec }
+                return WorkoutZones.encode(from: boutSamples, zoneSet: zs)
+            }
+            let row = WorkoutRow(
+                startTs: base.startTs, endTs: base.endTs, sport: base.sport, source: base.source,
+                durationS: base.durationS, energyKcal: base.energyKcal,
+                avgHr: base.avgHr, maxHr: base.maxHr, strain: base.strain,
+                distanceM: base.distanceM, zonesJSON: boutZones, notes: base.notes, steps: base.steps
+            )
             await saveManualWorkout(row)
             tokens.insert(token)
             changed += 1

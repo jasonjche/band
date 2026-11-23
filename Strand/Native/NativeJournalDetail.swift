@@ -90,6 +90,26 @@ enum NativeJournalFollowUp: Equatable {
         if key.contains("caffeine") { return "servings" }
         return nil
     }
+
+    static func formatQuantity(_ value: Double, unit: String?) -> String {
+        let number = value.rounded() == value ? String(Int(value.rounded())) : String(format: "%g", value)
+        guard let unit, !unit.isEmpty else { return number }
+        let singular = abs(value - 1) < 1e-9
+        let displayUnit = singular ? singularUnit(unit) : unit
+        return "\(number) \(displayUnit)"
+    }
+
+    private static func singularUnit(_ unit: String) -> String {
+        switch unit.lowercased() {
+        case "servings": return "serving"
+        case "drinks": return "drink"
+        case "cups": return "cup"
+        case "hours": return "hour"
+        case "minutes": return "minute"
+        case "glasses": return "glass"
+        default: return unit
+        }
+    }
 }
 
 /// Time (and optional free-text) packed into `JournalEntry.notes` so quantity stays on `numericValue`

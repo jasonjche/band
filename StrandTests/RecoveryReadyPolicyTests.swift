@@ -88,4 +88,26 @@ final class RecoveryReadyPolicyTests: XCTestCase {
         XCTAssertTrue(driven.body.contains("red"))
         XCTAssertTrue(driven.body.contains("HRV well below your baseline"))
     }
+
+    func testSleepConfirmedEndedBlocksMidSleepSyncAndShortAwakenings() {
+        let end = 1_700_000_000
+        // Mid-sleep background sync: latest sample IS the sleep end.
+        XCTAssertFalse(Policy.isSleepConfirmedEnded(
+            sleepEndTs: end, nowSec: end + 5, latestSampleTs: end, isImportedOrEdited: false))
+        // Brief 10-minute awakening: post-sleep data under 20 minutes.
+        XCTAssertFalse(Policy.isSleepConfirmedEnded(
+            sleepEndTs: end, nowSec: end + 600, latestSampleTs: end + 600, isImportedOrEdited: false))
+        // Stale disconnect while still asleep: wall clock moved on, but no post-sleep samples arrived.
+        XCTAssertFalse(Policy.isSleepConfirmedEnded(
+            sleepEndTs: end, nowSec: end + 3600, latestSampleTs: end, isImportedOrEdited: false))
+        // Real wake: 20+ minutes elapsed AND 20+ minutes of post-sleep HR recorded.
+        XCTAssertTrue(Policy.isSleepConfirmedEnded(
+            sleepEndTs: end, nowSec: end + Policy.wakeConfirmSeconds,
+            latestSampleTs: end + Policy.wakeConfirmSeconds, isImportedOrEdited: false))
+        // Imported or user-edited sleep confirms immediately once past endTs.
+        XCTAssertTrue(Policy.isSleepConfirmedEnded(
+            sleepEndTs: end, nowSec: end + 10, latestSampleTs: nil, isImportedOrEdited: true))
+        XCTAssertFalse(Policy.isSleepConfirmedEnded(
+            sleepEndTs: end, nowSec: end - 10, latestSampleTs: nil, isImportedOrEdited: true))
+    }
 }

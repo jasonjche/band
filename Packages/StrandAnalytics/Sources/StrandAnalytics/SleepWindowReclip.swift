@@ -38,6 +38,7 @@ public enum SleepWindowReclip {
 
     private static func reclipSegments(_ arr: [[String: Any]], newStart: Int, newEnd: Int) -> String? {
         var out: [[String: Any]] = []
+        var minStart = newEnd
         var maxEnd = newStart
         for seg in arr {
             guard let start = (seg["start"] as? NSNumber)?.intValue,
@@ -49,7 +50,11 @@ public enum SleepWindowReclip {
             let clippedStart = max(start, newStart)         // clip the segment spanning the new bed time
             let clippedEnd = min(end, newEnd)               // clip the segment spanning the new wake
             out.append(["start": clippedStart, "end": clippedEnd, "stage": stage])
+            minStart = min(minStart, clippedStart)
             maxEnd = max(maxEnd, clippedEnd)
+        }
+        if !out.isEmpty, newStart < minStart {              // window grew earlier → leading time in bed = awake
+            out.insert(["start": newStart, "end": minStart, "stage": "wake"], at: 0)
         }
         if newEnd > maxEnd, maxEnd >= newStart {            // window grew → trailing time in bed = awake
             out.append(["start": maxEnd, "end": newEnd, "stage": "wake"])

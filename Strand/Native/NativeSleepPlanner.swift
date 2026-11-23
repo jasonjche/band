@@ -83,9 +83,7 @@ enum NativeSleepPlannerLogic {
             NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs)))
         }
         return days.map { day in
-            let main = (sleepsByDay[day.day] ?? []).max {
-                ($0.endTs - $0.effectiveStartTs) < ($1.endTs - $1.effectiveStartTs)
-            }
+            let main = NativeDayLogic.mainSleep(fromDaySessions: sleepsByDay[day.day] ?? [])
             return SleepPlanner.NightSample(
                 efficiency: day.efficiency,
                 latencyMin: SleepPlanner.onsetLatencyMinutes(stagesJSON: main?.stagesJSON)

@@ -127,7 +127,8 @@ enum NativeLiveActivityLogic {
         maxHR: Double?,
         restingHR: Double,
         profile: UserProfile,
-        route: WorkoutRoute?
+        route: WorkoutRoute?,
+        zoneSet: HRZoneSet? = nil
     ) -> WorkoutRow? {
         guard !NativeActiveWorkoutState.shouldDiscard(elapsed: elapsed) else { return nil }
         let endTs = Int(end.timeIntervalSince1970)
@@ -137,6 +138,8 @@ enum NativeLiveActivityLogic {
             ? NativeStrain.score(samples, maxHR: maxHR, restingHR: restingHR)
             : nil
         let kcal = calories(samples: samples, profile: profile, maxHR: maxHR, restingHR: restingHR)
+        let resolvedZones = zoneSet ?? maxHR.map { HRZones.zones(maxHR: $0, restingHR: restingHR) }
+        let zonesJSON = recovery ? nil : resolvedZones.flatMap { WorkoutZones.encode(from: samples, zoneSet: $0) }
         return WorkoutRow(
             startTs: startTs,
             endTs: endTs,
@@ -148,7 +151,7 @@ enum NativeLiveActivityLogic {
             maxHr: peakHr(samples),
             strain: recovery ? nil : scored,
             distanceM: route?.distanceM,
-            zonesJSON: nil,
+            zonesJSON: zonesJSON,
             notes: nil,
             steps: nil
         )

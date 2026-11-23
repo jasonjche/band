@@ -199,13 +199,9 @@ enum NativeActivityPageLogic {
         }
     }
 
-    /// Z1…Z5 percentages from samples using the same %HRmax bands as the rest of the app.
+    /// Z1…Z5 percentages from samples using the same zone funnel as the rest of the app.
     static func zonePercents(from samples: [HRSample], zoneSet: HRZoneSet) -> [Double]? {
-        guard !samples.isEmpty else { return nil }
-        let tiz = HRZones.timeInZone(samples, zoneSet: zoneSet)
-        let total = tiz.total
-        guard total > 0 else { return nil }
-        return tiz.seconds.map { $0 / total * 100 }
+        WorkoutZones.percents(from: samples, zoneSet: zoneSet)
     }
 
     /// Z1…Z5 percents of duration; remainder is zone 0. Empty when the row has no zone split.

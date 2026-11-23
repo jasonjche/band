@@ -180,4 +180,18 @@ final class SleepWindowReclipTests: XCTestCase {
         XCTAssertEqual(total, 360, accuracy: 0.001,
                        "imported-night total trims by the onset delta (400 to 360), not the window")
     }
+
+    func testSegmentExtendEarlierPrependsLeadingWake() throws {
+        let json = """
+        [{"start":2000,"end":3000,"stage":"light"},
+         {"start":3000,"end":4000,"stage":"deep"}]
+        """
+        let out = try XCTUnwrap(SleepWindowReclip.reclip(
+            stagesJSON: json, sessionStart: 2000, oldEnd: 4000, newStart: 1400, newEnd: 4000))
+        let segs = segments(out)
+        XCTAssertEqual(segs.count, 3)
+        XCTAssertEqual(segs[0], Segment(start: 1400, end: 2000, stage: "wake"))
+        XCTAssertEqual(segs[1], Segment(start: 2000, end: 3000, stage: "light"))
+        XCTAssertEqual(segs[2], Segment(start: 3000, end: 4000, stage: "deep"))
+    }
 }

@@ -179,8 +179,8 @@ enum NativeAddActivityChartLogic {
         return "Avg \(stats.average) BPM · Max \(stats.max) BPM"
     }
 
-    /// Display-only smoothing. Avg/max readout still uses the raw `samples`.
-    static let displaySmoothWindow: TimeInterval = 180
+    /// Display-only smoothing matching the day HR chart. Avg/max readout still uses the raw `samples`.
+    static let displaySmoothWindow: TimeInterval = NativeHRSmoothing.dayWindow
 
     static func smoothed(_ samples: [Sample], window: TimeInterval = displaySmoothWindow) -> [Sample] {
         let points = samples.map {
@@ -330,8 +330,8 @@ struct NativeAddActivityDayChart: View {
                     series: .value("Series", "HR-\(point.segment)")
                 )
                 .foregroundStyle(lineTint)
-                .interpolationMethod(.linear)
-                .lineStyle(StrokeStyle(lineWidth: 2.5))
+                .interpolationMethod(.monotone)
+                .lineStyle(StrokeStyle(lineWidth: 2))
             }
         }
         .chartXScale(domain: xDomain)

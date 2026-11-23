@@ -535,9 +535,7 @@ enum NativeHomeRebuild {
             tonight = nil
         }
         let windowStart = HomeStressWindow.dayStart(for: input.selectedDay)
-        let sleep = input.sleeps.last {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == input.selectedKey
-        }
+        let sleep = NativeDayLogic.mainSleep(in: input.sleeps, for: input.selectedKey)
         let stressBouts = input.workouts.compactMap { row -> (start: Date, end: Date)? in
             let boutStart = Date(timeIntervalSince1970: TimeInterval(row.startTs))
             guard NativeDayLogic.sleepSessionDayKey(boutStart) == input.selectedKey else { return nil }

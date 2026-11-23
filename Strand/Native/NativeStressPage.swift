@@ -100,7 +100,8 @@ struct NativeStressPage: View {
                             await repoHandle?.editSleepTimes(
                                 detectedStartTs: session.startTs, oldEndTs: session.endTs,
                                 storedStagesJSON: session.stagesJSON,
-                                newStartTs: newBedTs, newEndTs: newWakeTs
+                                newStartTs: newBedTs, newEndTs: newWakeTs,
+                                oldStartTs: session.effectiveStartTs
                             )
                         }
                     },
@@ -169,9 +170,7 @@ struct NativeStressPage: View {
         let ending = NativeScopeSeries.date(from: key, calendar: calendar) ?? selectedDay
         let start = calendar.startOfDay(for: ending)
         guard key == dayKey else { return }
-        let sleep = repo.sleeps.last {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == key
-        }
+        let sleep = NativeDayLogic.mainSleep(in: repo.sleeps, for: key)
         let nextSleepStart = sleep.map { Date(timeIntervalSince1970: TimeInterval($0.effectiveStartTs)) }
         let nextSleepEnd = sleep.map { Date(timeIntervalSince1970: TimeInterval($0.endTs)) }
         let nextDayRows = nextWorkouts.filter { row in
@@ -193,7 +192,11 @@ struct NativeStressPage: View {
             force: forceStress
         )
         if Task.isCancelled { return }
-        let nextHours = timeline.hours
+        let nextNow = min(
+            Date(),
+            calendar.date(byAdding: .day, value: 1, to: start) ?? Date()
+        )
+        let nextHours = timeline.hours.filter { $0.time <= nextNow }
         guard key == dayKey else { return }
         let summaryHours = NativeStressHistory.excluding(nextHours, timeline.exclusions)
         let nextLevel = NativeStressResolver.level(hours: nextHours, days: days, todayKey: key)
@@ -218,10 +221,6 @@ struct NativeStressPage: View {
             calendar: calendar,
             now: ending,
             ending: ending
-        )
-        let nextNow = min(
-            Date(),
-            calendar.date(byAdding: .day, value: 1, to: start) ?? Date()
         )
         let plot = NativeStressDayPlotModel.make(
             score: nextLevel ?? nextHours.last?.value ?? 0,
@@ -382,7 +381,7 @@ struct NativeStressChartPage: View {
     }
 
     private var gaugeCaption: String {
-        if let time = scrubTime ?? hours.last?.time {
+        if let time = scrubTime ?? hours.last(where: { $0.time <= now })?.time {
             return NativeScopeFormat.time(time)
         }
         return NativeScopeFormat.weekdayDate(dayStart, calendar: .current)
@@ -1078,7 +1077,7 @@ struct NativeStressGauge: View {
             .padding(.horizontal, 4)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(value.map { "Stress \($0), last updated \(lastUpdated)" } ?? "No stress data")
+        .accessibilityLabel(value.map { "Stress \(String(format: "%.1f", $0)), last updated \(lastUpdated)" } ?? "No stress data")
     }
 
     private var track: Color {

@@ -27,6 +27,8 @@ final class NativeLiveActivityTests: XCTestCase {
             route: nil
         ))
         XCTAssertEqual(NativeStrain.workout(row), live)
+        XCTAssertNotNil(WorkoutZones.percents(row.zonesJSON))
+        XCTAssertEqual(NativeDay.zoneMinutes([row], zones: 0..<3) ?? -1, 20.0, accuracy: 0.1)
 
         let model = NativeActivityPageLogic.make(
             row, prior: [], scale: .whoop, zoneSet: nil, percents: nil
@@ -56,6 +58,7 @@ final class NativeLiveActivityTests: XCTestCase {
             route: nil
         ))
         XCTAssertNil(row.strain)
+        XCTAssertNil(row.zonesJSON)
         let model = NativeActivityPageLogic.make(
             row, prior: [], scale: .whoop, zoneSet: nil, percents: nil
         )

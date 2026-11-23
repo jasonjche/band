@@ -612,6 +612,16 @@ final class NativeHomeLayoutTests: XCTestCase {
                 + strapBudget,
             HomeDateStepperLayout.iphone15Width
         )
+        // Symmetrically centred stepper inside the 16 pt horizontal margins must leave room for
+        // the stacked battery + "Syncing…" readout on the trailing side without overlap.
+        XCTAssertLessThanOrEqual(
+            HomeDateStepperLayout.strapStackedWidth
+                + HomeDateStepperLayout.strapGutter
+                + HomeDateStepperLayout.compactWidth
+                + HomeDateStepperLayout.strapGutter
+                + HomeDateStepperLayout.strapStackedWidth,
+            HomeDateStepperLayout.iphone15ContentWidth
+        )
         XCTAssertEqual(NativeHomeLoadMetrics.publishedSnapshotsPerLoad, 1)
     }
 
@@ -843,6 +853,28 @@ final class NativeHomeLayoutTests: XCTestCase {
         #else
         XCTAssertEqual(NativeChrome.screenScrollBottomExtra, 0)
         #endif
+    }
+
+    func testUnwornDayStressLevelDoesNotBorrowPriorDay() {
+        let yesterday = DailyMetric(
+            day: "2026-11-17",
+            totalSleepMin: 440, efficiency: 0.90, deepMin: 80, remMin: 90, lightMin: 270,
+            disturbances: 1, restingHr: 54, avgHrv: 68, recovery: 70, strain: 10,
+            exerciseCount: 1, steps: 8_000, activeKcalEst: 2_100
+        )
+        let level = NativeHomeCharts.stressLevel(hours: [], days: [yesterday], todayKey: "2026-11-20")
+        XCTAssertNil(level, "an unworn day with no HR samples or daily vitals must not show an older day's stress")
+
+        let wornLevel = NativeHomeCharts.stressLevel(hours: [], days: [yesterday], todayKey: "2026-11-17")
+        XCTAssertNotNil(wornLevel)
+    }
+
+    func testJournalQuantitySingularizesOneUnit() {
+        XCTAssertEqual(NativeJournalFollowUp.formatQuantity(1, unit: "servings"), "1 serving")
+        XCTAssertEqual(NativeJournalFollowUp.formatQuantity(2, unit: "servings"), "2 servings")
+        XCTAssertEqual(NativeJournalFollowUp.formatQuantity(1, unit: "drinks"), "1 drink")
+        XCTAssertEqual(NativeJournalFollowUp.formatQuantity(1.5, unit: "drinks"), "1.5 drinks")
+        XCTAssertEqual(NativeJournalFollowUp.formatQuantity(1, unit: "mg"), "1 mg")
     }
 
     private func localDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date {

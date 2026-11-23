@@ -117,7 +117,8 @@ struct NativeScorePage: View {
                     await repoHandle?.editSleepTimes(
                         detectedStartTs: session.startTs, oldEndTs: session.endTs,
                         storedStagesJSON: session.stagesJSON,
-                        newStartTs: newBedTs, newEndTs: newWakeTs
+                        newStartTs: newBedTs, newEndTs: newWakeTs,
+                        oldStartTs: session.effectiveStartTs
                     )
                     await intelligenceHandle?.analyzeRecent()
                     await repoHandle?.refresh()
@@ -177,10 +178,7 @@ struct NativeScorePage: View {
             if Task.isCancelled { return }
             let rr = await repo.rrIntervals(from: from, to: to, limit: 50_000)
             if Task.isCancelled { return }
-            let session = repo.sleeps.last {
-                NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs)))
-                    == dayKey
-            }
+            let session = NativeDayLogic.mainSleep(in: repo.sleeps, for: dayKey)
             let awake = NativeSleepStress.awakeSpans(from: session?.stagesJSON)
             let timeline = await NativeDerivedSeries.stressDay(
                 repo: repo, dayKey: dayKey,
@@ -219,10 +217,7 @@ struct NativeScorePage: View {
             let to = Int(end.timeIntervalSince1970)
             let rr = await repo.rrIntervals(from: from, to: to, limit: 50_000)
             let beats = rr.map { BandHrvSws.Beat(tSec: Double($0.ts), rrMs: Double($0.rrMs)) }
-            let session = repo.sleeps.last {
-                NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs)))
-                    == dayKey
-            }
+            let session = NativeDayLogic.mainSleep(in: repo.sleeps, for: dayKey)
             let epochs = NativeBandScores.epochs(from: session?.stagesJSON, sessionStart: session?.effectiveStartTs ?? from)
             let nightly = repo.days.last { $0.day == dayKey }?.avgHrv
             NativeBandScores.logHrvSws(
@@ -245,12 +240,7 @@ struct NativeScorePage: View {
         let highStress = highSleepStress
         let liveStrain = NativeLiveStrainMemo.latest(day: viewingKey)
         let stress = sleepStress
-        let night = sleeps
-            .filter {
-                NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == viewingKey
-            }
-            .sorted { ($0.endTs - $0.effectiveStartTs) > ($1.endTs - $1.effectiveStartTs) }
-            .first
+        let night = NativeDayLogic.mainSleep(in: sleeps, for: viewingKey)
         let parsed = night.map { repo.parsedStages(for: $0) } ?? []
         let built = await Task.detached(priority: .userInitiated) {
             NativeScoreRebuild.run(
@@ -1480,7 +1470,10 @@ enum NativeOvernightHeart {
 
     static func make(samples: [HRSample], target: Int = displayTarget) -> Model {
         Model(
-            points: NativeHRSmoothing.smooth(displayPoints(from: samples, target: target)),
+            points: NativeHRSmoothing.smooth(
+                displayPoints(from: samples, target: target),
+                window: NativeHRSmoothing.dayWindow
+            ),
             average: NativeScoreMath.mean(samples.map { Double($0.bpm) }),
             rawCount: samples.count
         )

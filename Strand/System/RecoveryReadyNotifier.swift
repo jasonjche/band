@@ -23,6 +23,25 @@ enum RecoveryReadyNotifier {
         /// NapDetector's max nap is 90 minutes inclusive. A block longer than that is main sleep.
         static let napMaxMinutes = 90
 
+        /// Confirmed post-sleep awake evidence required before treating a strap-detected sleep as
+        /// ended. Prevents mid-sleep background syncs (where `endTs` is simply the latest synced
+        /// sample) or brief awakenings from firing morning notifications hours before real wake.
+        static let wakeConfirmSeconds = 20 * 60
+
+        /// True only when the sleep block is confirmed finished — immediately for imported or
+        /// user-edited sleep, and only after at least `wakeConfirmSeconds` of post-sleep data for
+        /// strap-detected sleep.
+        static func isSleepConfirmedEnded(sleepEndTs: Int?,
+                                          nowSec: Int,
+                                          latestSampleTs: Int?,
+                                          isImportedOrEdited: Bool) -> Bool {
+            guard let sleepEndTs, sleepEndTs <= nowSec else { return false }
+            if isImportedOrEdited { return true }
+            guard nowSec - sleepEndTs >= wakeConfirmSeconds else { return false }
+            guard let latestSampleTs else { return false }
+            return latestSampleTs - sleepEndTs >= wakeConfirmSeconds
+        }
+
         /// Home ring bands via the same `NativeChrome.recoveryBandIndex` the ring tints with,
         /// applied to the DISPLAYED integer percent so the word and the color cannot disagree.
         static func zoneWord(percent: Int) -> String {

@@ -306,20 +306,9 @@ struct NativePerformanceAssessmentModel: Equatable {
         )
     }
 
-    /// Longest session ending on each day — same pick Sleep uses for time-in-bed.
+    /// Main sleep session ending on each day — same pick Sleep uses for time-in-bed.
     static func mainSession(byDay sleeps: [CachedSleepSession]) -> [String: CachedSleepSession] {
-        var best: [String: CachedSleepSession] = [:]
-        for session in sleeps {
-            let key = NativeDayLogic.sleepSessionDayKey(
-                Date(timeIntervalSince1970: TimeInterval(session.endTs))
-            )
-            let span = session.endTs - session.effectiveStartTs
-            if let existing = best[key], (existing.endTs - existing.effectiveStartTs) >= span {
-                continue
-            }
-            best[key] = session
-        }
-        return best
+        NativeDayLogic.mainSleepByDay(in: sleeps)
     }
 
     static func sessionAsleep(_ session: CachedSleepSession?) -> Double? {

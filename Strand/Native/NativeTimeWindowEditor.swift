@@ -18,7 +18,7 @@ enum NativeTimeWindowEditorLogic {
     static let nudgeMinutes = [-15, -5, 5, 15]
     static let emptyWindowMessage = "No heart rate for this time"
     static let emptyChartMessage = "No heart rate stored for this time"
-    static let displaySmoothWindow: TimeInterval = 180
+    static let displaySmoothWindow: TimeInterval = NativeHRSmoothing.dayWindow
 
     enum Kind: Equatable {
         case sleep
@@ -192,7 +192,7 @@ enum NativeTimeWindowEditorLogic {
         let cap = min(bounds.upperBound, now)
         let earliest = bounds.lowerBound
         var s = snapToMinute(start)
-        var e = snapToMinute(end)
+        var e = end
         if e > cap { e = cap }
         let latest = e.addingTimeInterval(-minDuration)
         if s > latest { s = latest }
@@ -221,7 +221,7 @@ enum NativeTimeWindowEditorLogic {
     ) -> (start: Date, end: Date) {
         let cap = min(bounds.upperBound, now)
         let earliest = bounds.lowerBound
-        var s = snapToMinute(start)
+        var s = start
         var e = snapToMinute(end)
         if s < earliest { s = earliest }
         let earliestEnd = s.addingTimeInterval(minDuration)
@@ -418,6 +418,29 @@ enum NativeTimeWindowEditorLogic {
             now: Int(now.timeIntervalSince1970)
         )
     }
+
+    static let trimGripWidth: CGFloat = 10
+
+    /// Horizontal center positions for the outer left/right Apple-style trim grips.
+    /// The left grip hugs the outside-left of `startX` and the right hugs the outside-right
+    /// of `endX` so they never collide even on narrow windows, while staying within `plot`.
+    static func trimGripCenters(
+        startX: CGFloat,
+        endX: CGFloat,
+        plot: CGRect,
+        gripWidth: CGFloat = trimGripWidth
+    ) -> (start: CGFloat, end: CGFloat) {
+        let half = gripWidth / 2
+        let lo = min(startX, endX)
+        let hi = max(startX, endX)
+        var left = max(plot.minX + half, lo - half)
+        var right = min(plot.maxX - half, hi + half)
+        if right - left < gripWidth {
+            left = max(plot.minX + half, right - gripWidth)
+            right = min(plot.maxX - half, left + gripWidth)
+        }
+        return (left, right)
+    }
 }
 
 struct NativeTimeWindowNudgeRow: View {
@@ -449,7 +472,8 @@ struct NativeTimeWindowNudgeRow: View {
     }
 }
 
-/// Vertical pill handles at the window edges. 44 pt hit targets live on the drag overlay.
+/// Apple Photos / Voice Memos-style range trim bracket at the window edges.
+/// 44 pt hit targets live on the drag overlay.
 struct NativeTimeWindowHandlePills: View {
     var startX: CGFloat
     var endX: CGFloat
@@ -457,46 +481,56 @@ struct NativeTimeWindowHandlePills: View {
     var startTitle: String
     var endTitle: String
     var tint: Color
-    @Environment(\.nativeStyle) private var style
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let gripW = NativeTimeWindowEditorLogic.trimGripWidth
+        let railH: CGFloat = 2
+        let centers = NativeTimeWindowEditorLogic.trimGripCenters(
+            startX: startX,
+            endX: endX,
+            plot: plot,
+            gripWidth: gripW
+        )
+        let railSpan = max(0, (centers.end - gripW / 2) - (centers.start + gripW / 2))
+        let railMidX = (centers.start + centers.end) / 2
         ZStack(alignment: .topLeading) {
-            handle(x: startX, title: startTitle)
-            handle(x: endX, title: endTitle)
+            if railSpan > 0 {
+                Rectangle()
+                    .fill(tint)
+                    .frame(width: railSpan, height: railH)
+                    .position(x: railMidX, y: plot.minY + railH / 2)
+                Rectangle()
+                    .fill(tint)
+                    .frame(width: railSpan, height: railH)
+                    .position(x: railMidX, y: plot.maxY - railH / 2)
+            }
+            grip(leading: true)
+                .frame(width: gripW, height: max(plot.height, 1))
+                .position(x: centers.start, y: plot.midY)
+            grip(leading: false)
+                .frame(width: gripW, height: max(plot.height, 1))
+                .position(x: centers.end, y: plot.midY)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private func handle(x: CGFloat, title: String) -> some View {
-        let barWidth: CGFloat = 3
-        return ZStack(alignment: .top) {
-            Rectangle()
-                .fill(tint)
-                .frame(width: barWidth, height: max(plot.height, 1))
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(NativePaint.card(style))
-                        .shadow(
-                            color: NativePaint.separator(style).opacity(reduceMotion ? 0 : 0.35),
-                            radius: reduceMotion ? 0 : 2,
-                            y: reduceMotion ? 0 : 1
-                        )
-                )
-                .overlay(
-                    Capsule().stroke(tint, lineWidth: 1.5)
-                )
-                .offset(y: -10)
+    private func grip(leading: Bool) -> some View {
+        let radius: CGFloat = 5
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: leading ? radius : 0,
+            bottomLeadingRadius: leading ? radius : 0,
+            bottomTrailingRadius: leading ? 0 : radius,
+            topTrailingRadius: leading ? 0 : radius,
+            style: .continuous
+        )
+        return ZStack {
+            shape.fill(tint)
+            Capsule()
+                .fill(Color.white.opacity(0.92))
+                .frame(width: 2, height: 18)
         }
-        .frame(width: NativeTimeWindowEditorLogic.handleHit, height: plot.height)
-        .position(x: x, y: plot.midY)
     }
 }
 
@@ -511,6 +545,7 @@ struct NativeTimeWindowRangeChart: View {
     var startTitle: String
     var endTitle: String
     var now: Date
+    var showsReadout: Bool = true
     var onMove: (Date, Date) -> Void
 
     @Environment(\.nativeStyle) private var style
@@ -543,11 +578,13 @@ struct NativeTimeWindowRangeChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: style == .whoop ? 12 : 10) {
             plot.frame(height: NativeTimeWindowEditorLogic.chartHeight)
-            Text(readout)
-                .font(style == .whoop ? NativeTokens.whoopCaps(12) : .subheadline)
-                .tracking(style == .whoop ? NativeTokens.whoopCapsTracking : 0)
-                .foregroundStyle(style == .whoop ? NativeTokens.whoopLabel : Color.secondary)
-                .monospacedDigit()
+            if showsReadout {
+                Text(readout)
+                    .font(style == .whoop ? NativeTokens.whoopCaps(12) : .subheadline)
+                    .tracking(style == .whoop ? NativeTokens.whoopCapsTracking : 0)
+                    .foregroundStyle(style == .whoop ? NativeTokens.whoopLabel : Color.secondary)
+                    .monospacedDigit()
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Heart rate")
@@ -575,8 +612,8 @@ struct NativeTimeWindowRangeChart: View {
                     series: .value("Series", "HR-\(point.segment)")
                 )
                 .foregroundStyle(lineTint)
-                .interpolationMethod(.linear)
-                .lineStyle(StrokeStyle(lineWidth: 2.5))
+                .interpolationMethod(.monotone)
+                .lineStyle(StrokeStyle(lineWidth: 2))
             }
         }
         .chartXScale(domain: xDomain)
@@ -841,6 +878,13 @@ struct NativeTimeWindowEditorSheet: View {
         return range.start...min(range.end, now)
     }
 
+    private var nudgeBounds: ClosedRange<Date> {
+        let maxSpan = TimeInterval(SleepEditGuard.maxEditWindowSec)
+        let earliest = min(chartRange.start, end.addingTimeInterval(-maxSpan))
+        let latest = min(now, max(chartRange.end, start.addingTimeInterval(maxSpan)))
+        return earliest...max(earliest, latest)
+    }
+
     private var tint: Color {
         kind == .sleep ? NativePaint.sleep(style) : NativePaint.heart(style)
     }
@@ -872,14 +916,14 @@ struct NativeTimeWindowEditorSheet: View {
                     DatePicker(shownStartLabel, selection: $start, in: ...now, displayedComponents: [.date, .hourAndMinute])
                     NativeTimeWindowNudgeRow { minutes in
                         let next = NativeTimeWindowEditorLogic.nudgeStart(
-                            start: start, end: end, minutes: minutes, now: now, bounds: dragBounds
+                            start: start, end: end, minutes: minutes, now: now, bounds: nudgeBounds
                         )
                         applyWindow(next.start, next.end)
                     }
                     DatePicker(shownEndLabel, selection: $end, in: ...now, displayedComponents: [.date, .hourAndMinute])
                     NativeTimeWindowNudgeRow { minutes in
                         let next = NativeTimeWindowEditorLogic.nudgeEnd(
-                            start: start, end: end, minutes: minutes, now: now, bounds: dragBounds
+                            start: start, end: end, minutes: minutes, now: now, bounds: nudgeBounds
                         )
                         applyWindow(next.start, next.end)
                     }
@@ -975,6 +1019,7 @@ struct NativeTimeWindowEditorSheet: View {
                 startTitle: NativeTimeWindowEditorLogic.handleStartTitle(for: kind),
                 endTitle: NativeTimeWindowEditorLogic.handleEndTitle(for: kind),
                 now: now,
+                showsReadout: false,
                 onMove: applyWindow
             )
         }
@@ -984,8 +1029,8 @@ struct NativeTimeWindowEditorSheet: View {
         switch kind {
         case .sleep:
             return suppressesReDetection
-                ? "Removes this recorded sleep and recomputes the day without it. NOOP won't re-detect sleep in this window. You can undo for a few seconds after."
-                : "Removes this sleep and recomputes the day without it. You can undo for a few seconds after."
+                ? "Removes this recorded sleep and recomputes the day without it. Band won't re-detect sleep in this window."
+                : "Removes this sleep and recomputes the day without it."
         case .activity:
             return "Removes this workout from your history."
         }

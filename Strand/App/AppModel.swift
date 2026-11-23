@@ -275,13 +275,16 @@ final class AppModel: ObservableObject {
         // @Published setter lands, so read the CURRENT values , they're already committed by the time the
         // next reconcile reads `strainProfile`). Display-only; the score itself is unchanged.
         self.repo.strainProfile = Repository.StrainProfile(
-            hrMax: profile.effortHRmax ?? Double(profile.hrMax), sex: profile.sex)
+            hrMax: profile.effortHRmax ?? Double(profile.hrMax),
+            sex: profile.sex,
+            customHRZoneLowerBounds: profile.customHRZoneLowerBounds)
         profile.objectWillChange.sink { [weak self] in
             guard let self else { return }
             DispatchQueue.main.async {
                 self.repo.strainProfile = Repository.StrainProfile(
                     hrMax: self.profile.effortHRmax ?? Double(self.profile.hrMax),
-                    sex: self.profile.sex)
+                    sex: self.profile.sex,
+                    customHRZoneLowerBounds: self.profile.customHRZoneLowerBounds)
             }
         }.store(in: &hrCancellables)
         // Smooth HR centrally so it's solid everywhere it's shown.
@@ -2146,7 +2149,21 @@ final class AppModel: ObservableObject {
             let nowSec = Int(Date().timeIntervalSince1970)
             let durationMin = main.map { Double($0.endTs - $0.effectiveStartTs) / 60.0 } ?? 0
             let isMain = RecoveryReadyNotifier.RecoveryReadyPolicy.isMainSleep(durationMinutes: durationMin)
-            let sleepEnded = (main?.endTs ?? Int.max) <= nowSec
+            let isImportedOrEdited = (main?.userEdited == true)
+                || NativeBandScores.isImported(self.repo.importedSleep[todayKey])
+            let latestPostSleepTs: Int?
+            if let mainEnd = main?.endTs, !isImportedOrEdited, nowSec > mainEnd {
+                latestPostSleepTs = await self.repo.hrSamples(
+                    from: mainEnd, to: nowSec, bucketSeconds: 60
+                ).last?.ts
+            } else {
+                latestPostSleepTs = nil
+            }
+            let sleepEnded = RecoveryReadyNotifier.RecoveryReadyPolicy.isSleepConfirmedEnded(
+                sleepEndTs: main?.endTs,
+                nowSec: nowSec,
+                latestSampleTs: latestPostSleepTs,
+                isImportedOrEdited: isImportedOrEdited)
             let todayRow = self.repo.days.last { $0.day == todayKey }
             let asleep = NativeDayLogic.asleepMinutes(
                 light: todayRow?.lightMin, deep: todayRow?.deepMin, rem: todayRow?.remMin,

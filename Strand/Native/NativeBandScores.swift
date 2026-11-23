@@ -108,6 +108,7 @@ enum NativeBandScores {
         let wornByDay = Dictionary(uniqueKeysWithValues: wornBand.map { ($0.day, $0) })
         let inputByDay = Dictionary(uniqueKeysWithValues: inputs.map { ($0.day, $0) })
         let daysByKey = Dictionary(uniqueKeysWithValues: days.map { ($0.day, $0) })
+        let mainSleepByDay = NativeDayLogic.mainSleepByDay(in: sleeps)
         var keys = days.map(\.day)
         for input in inputs where !keys.contains(input.day) {
             keys.append(input.day)
@@ -118,6 +119,7 @@ enum NativeBandScores {
         for key in keys {
             let d = daysByKey[key]
             let imported = isImported(importedSleep[key])
+            let edited = mainSleepByDay[key]?.userEdited == true
             let fig = importedSleep[key]
             let b = bandByDay[key]
             let wb = wornByDay[key]
@@ -144,8 +146,8 @@ enum NativeBandScores {
             }
             let cons = imported ? (fig?.consistencyPct ?? b?.cons ?? wb?.cons) : (b?.cons ?? wb?.cons)
             let perf: Double? = {
-                if imported { return fig?.performancePct ?? b?.perf ?? wb?.perf }
-                if let p = b?.perf { return p }
+                if imported && !edited { return fig?.performancePct ?? b?.perf ?? wb?.perf }
+                if !imported, let p = b?.perf { return p }
                 if let params = params(),
                    let a = asleep, a > 0,
                    let nd = need, nd > 0,
@@ -157,7 +159,17 @@ enum NativeBandScores {
                     )
                     if let finite = BandScores.finite(out[0]) { return finite }
                 }
-                return wb?.perf
+                return b?.perf ?? wb?.perf ?? (imported ? fig?.performancePct : nil)
+            }()
+            let debt: Double? = {
+                if imported && !edited { return fig?.debtMin ?? b?.debt ?? wb?.debt }
+                if edited, let baseNeed = need, let a = asleep, imported {
+                    if let importedDebt = fig?.debtMin, let origAsleep = d?.totalSleepMin, origAsleep > 0 {
+                        return max(0, importedDebt + (origAsleep - a))
+                    }
+                    return max(0, baseNeed - a)
+                }
+                return b?.debt ?? wb?.debt
             }()
             let day = Day(
                 // Imported days keep WHOOP's DailyMetric.recovery. Strap days prefer round-5
@@ -168,7 +180,7 @@ enum NativeBandScores {
                     : (b?.recoveryV3 ?? wb?.recoveryV3 ?? strapRecovery(b ?? wb, perfOverride: perf) ?? d?.recovery),
                 sleepPerformance: perf,
                 sleepNeed: need,
-                sleepDebt: imported ? (fig?.debtMin ?? b?.debt ?? wb?.debt) : (b?.debt ?? wb?.debt),
+                sleepDebt: debt,
                 sleepConsistency: cons,
                 hoursVsNeeded: hours,
                 source: imported ? .imported : .band,
@@ -302,11 +314,16 @@ enum NativeBandScores {
         keys.sort()
         return keys.map { key in
             let day = daysByKey[key]
-            let blocks = (sleepsByDay[key] ?? []).sorted {
-                ($0.endTs - $0.effectiveStartTs) > ($1.endTs - $1.effectiveStartTs)
+            let daySleeps = sleepsByDay[key] ?? []
+            let main = NativeDayLogic.mainSleep(fromDaySessions: daySleeps)
+            var droppedMain = false
+            let naps = daySleeps.filter { s in
+                if !droppedMain, let main, s.startTs == main.startTs && s.endTs == main.endTs {
+                    droppedMain = true
+                    return false
+                }
+                return true
             }
-            let main = blocks.first
-            let naps = Array(blocks.dropFirst())
             let napMin = naps.reduce(0.0) { acc, s in
                 acc + Double(max(0, s.endTs - s.effectiveStartTs)) / 60.0
             }

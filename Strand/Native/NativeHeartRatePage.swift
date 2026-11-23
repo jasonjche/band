@@ -86,9 +86,7 @@ struct NativeHeartRatePage: View {
         let viewingToday = viewingToday
         let buckets = await repo.hrSamples(from: from, to: end, bucketSeconds: 60)
         if Task.isCancelled || key != dayKey { return }
-        let sleep = repo.sleeps.last {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == key
-        }
+        let sleep = NativeDayLogic.mainSleep(in: repo.sleeps, for: key)
         let resting = repo.days.last { $0.day == key }?.restingHr
         let points = buckets.map {
             NativeHourPoint(time: Date(timeIntervalSince1970: TimeInterval($0.ts)), value: $0.bpm)

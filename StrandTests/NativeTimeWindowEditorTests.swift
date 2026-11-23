@@ -279,4 +279,41 @@ final class NativeTimeWindowEditorTests: XCTestCase {
             start: at(14), end: at(16), now: at(12)
         ))
     }
+
+    func testNudgingOneEdgeDoesNotMutateUntouchedEdgeWithSeconds() {
+        let now = at(20)
+        let bounds = at(0)...now
+        let wakeWithSeconds = at(8, 0, 35)
+        let afterBedNudge = NativeTimeWindowEditorLogic.nudgeStart(
+            start: at(0, 15, 20), end: wakeWithSeconds, minutes: 15, now: now, bounds: bounds
+        )
+        XCTAssertEqual(afterBedNudge.start, at(0, 30))
+        XCTAssertEqual(afterBedNudge.end, wakeWithSeconds)
+
+        let bedWithSeconds = at(0, 15, 45)
+        let afterWakeNudge = NativeTimeWindowEditorLogic.nudgeEnd(
+            start: bedWithSeconds, end: at(8, 0, 20), minutes: -15, now: now, bounds: bounds
+        )
+        XCTAssertEqual(afterWakeNudge.start, bedWithSeconds)
+        XCTAssertEqual(afterWakeNudge.end, at(7, 45))
+    }
+
+    func testTrimGripCentersNeverCollideOnNarrowWindowsAndStayInPlotBounds() {
+        let plot = CGRect(x: 0, y: 0, width: 300, height: 180)
+        let gripW = NativeTimeWindowEditorLogic.trimGripWidth
+        let narrow = NativeTimeWindowEditorLogic.trimGripCenters(
+            startX: 210, endX: 220, plot: plot, gripWidth: gripW
+        )
+        XCTAssertEqual(narrow.start, 210 - gripW / 2)
+        XCTAssertEqual(narrow.end, 220 + gripW / 2)
+        XCTAssertGreaterThanOrEqual(narrow.end - narrow.start, gripW)
+
+        // Even a zero-width edge stays non-overlapping and inside plot bounds.
+        let rightEdge = NativeTimeWindowEditorLogic.trimGripCenters(
+            startX: 298, endX: 298, plot: plot, gripWidth: gripW
+        )
+        XCTAssertGreaterThanOrEqual(rightEdge.start - gripW / 2, plot.minX)
+        XCTAssertLessThanOrEqual(rightEdge.end + gripW / 2, plot.maxX)
+        XCTAssertGreaterThanOrEqual(rightEdge.end - rightEdge.start, gripW)
+    }
 }

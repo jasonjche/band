@@ -3307,29 +3307,50 @@ final class IntelligenceEngine: ObservableObject {
         guard let rows = try? await store.workouts(deviceId: deviceId, from: since, to: now, limit: 200)
         else { return }
         let hrMax = profile.effortHRmax ?? Double(profile.hrMax)
+        let zoneSet = profile.displayZoneSet(restingHR: restingHR)
         var updated: [WorkoutRow] = []
-        // A manual row is eligible when it looks under-scored (negligible kcal, #137) OR it's missing
-        // strain (the merged-workout case, where kcal is the SUM of inputs so it never looks under-scored
-        // yet Effort stays blank forever). `improves` then accepts a strain-only gain for the latter.
-        for row in rows where row.source == "manual"
-            && (ManualWorkoutRescore.looksUnderScored(currentKcal: row.energyKcal) || row.strain == nil) {
+        // A manual row is eligible when it looks under-scored (negligible kcal, #137), is missing
+        // strain (merged row), or is a non-recovery session missing HR zone percentages.
+        for row in rows where row.source == "manual" {
+            let needsScore = ManualWorkoutRescore.looksUnderScored(currentKcal: row.energyKcal) || row.strain == nil
+            let needsZones = WorkoutZones.percents(row.zonesJSON) == nil && !WorkoutCatalog.isRecovery(row.sport)
+            guard needsScore || needsZones else { continue }
             guard let samples = try? await store.hrSamples(deviceId: deviceId, from: row.startTs,
                                                            to: row.endTs, limit: 20_000),
-                  let s = ManualWorkoutRescore.scored(windowSamples: samples, profile: up, hrMax: hrMax,
-                                                      restingHR: restingHR,
-                                                      effortMethod: effortMethod,
-                                                      useBandStrain: useBandStrain),
-                  ManualWorkoutRescore.improves(s, over: row.energyKcal, currentStrain: row.strain,
-                                                allowStrainOnlyFill: true)
-            else { continue }
-            // Never lower a summed kcal: only take the recomputed kcal when it genuinely beats the stored
-            // value; a strain-only fill (merged row) keeps the existing summed energyKcal.
-            let kcalBeatsStored = (s.kcal ?? 0) > (row.energyKcal ?? 0) + ManualWorkoutRescore.improvementMarginKcal
-            let energyKcal = kcalBeatsStored ? s.kcal : row.energyKcal
+                  !samples.isEmpty else { continue }
+            let computedZones = needsZones ? WorkoutZones.encode(from: samples, zoneSet: zoneSet) : nil
+            let scored = needsScore
+                ? ManualWorkoutRescore.scored(windowSamples: samples, profile: up, hrMax: hrMax,
+                                              restingHR: restingHR,
+                                              effortMethod: effortMethod,
+                                              useBandStrain: useBandStrain)
+                : nil
+            let scoreImproved = scored.map {
+                ManualWorkoutRescore.improves($0, over: row.energyKcal, currentStrain: row.strain,
+                                              allowStrainOnlyFill: true)
+            } ?? false
+            guard scoreImproved || computedZones != nil else { continue }
+            let energyKcal: Double?
+            let avgHr: Int?
+            let maxHr: Int?
+            let strain: Double?
+            if scoreImproved, let s = scored {
+                let kcalBeatsStored = (s.kcal ?? 0) > (row.energyKcal ?? 0) + ManualWorkoutRescore.improvementMarginKcal
+                energyKcal = kcalBeatsStored ? s.kcal : row.energyKcal
+                avgHr = s.avgHr
+                maxHr = s.maxHr
+                strain = s.strain
+            } else {
+                energyKcal = row.energyKcal
+                avgHr = row.avgHr
+                maxHr = row.maxHr
+                strain = row.strain
+            }
             updated.append(WorkoutRow(
                 startTs: row.startTs, endTs: row.endTs, sport: row.sport, source: row.source,
-                durationS: row.durationS, energyKcal: energyKcal, avgHr: s.avgHr, maxHr: s.maxHr,
-                strain: s.strain, distanceM: row.distanceM, zonesJSON: row.zonesJSON, notes: row.notes,
+                durationS: row.durationS, energyKcal: energyKcal, avgHr: avgHr, maxHr: maxHr,
+                strain: strain, distanceM: row.distanceM,
+                zonesJSON: computedZones ?? row.zonesJSON, notes: row.notes,
                 steps: row.steps))
         }
         if !updated.isEmpty { _ = try? await store.upsertWorkouts(updated, deviceId: deviceId) }

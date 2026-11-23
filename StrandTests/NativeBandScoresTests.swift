@@ -167,6 +167,83 @@ final class NativeBandScoresTests: XCTestCase {
         XCTAssertNil(byDay[late.day]?.edwards)
     }
 
+    func testAfternoonNapDoesNotReplaceOvernightMainSleep() {
+        let dayKey = "2026-10-10"
+        let wake = localDate(year: 2026, month: 10, day: 10, hour: 7, minute: 30)
+        let bedTs = Int(wake.timeIntervalSince1970) - 8 * 3600
+        let wakeTs = Int(wake.timeIntervalSince1970)
+        let mainStages = stagesJSON(start: bedTs, light: 5 * 3600, deep: 90 * 60, rem: 70 * 60, awake: 20 * 60)
+        let main = CachedSleepSession(
+            startTs: bedTs, endTs: wakeTs, efficiency: 0.96, restingHr: 52, avgHrv: 64,
+            stagesJSON: mainStages
+        )
+
+        let napStart = localDate(year: 2026, month: 10, day: 10, hour: 14, minute: 0)
+        let napStartTs = Int(napStart.timeIntervalSince1970)
+        let napEndTs = napStartTs + 45 * 60
+        let napStages = stagesJSON(start: napStartTs, light: 35 * 60, deep: 0, rem: 0, awake: 10 * 60)
+        let nap = CachedSleepSession(
+            startTs: napStartTs, endTs: napEndTs, efficiency: 0.78, restingHr: 58, avgHrv: 50,
+            stagesJSON: napStages, userEdited: true
+        )
+        // Repository.sleeps is sorted ascending by startTs, so the nap is `.last`.
+        let sleeps = [main, nap]
+        let day = metric(day: dayKey, recovery: 65)
+
+        let picked = NativeDayLogic.mainSleep(in: sleeps, for: dayKey)
+        XCTAssertEqual(picked?.startTs, bedTs)
+        XCTAssertEqual(picked?.endTs, wakeTs)
+        XCTAssertEqual(NativeDayLogic.naps(in: sleeps, for: dayKey).map(\.startTs), [napStartTs])
+
+        let model = NativeDay.make(
+            days: [day], sleeps: sleeps, workouts: [], todayKey: dayKey,
+            connected: true, effortScale: .whoop, now: napStart.addingTimeInterval(3600)
+        )
+        XCTAssertEqual(model.sleepStart.map { Int($0.timeIntervalSince1970) }, bedTs)
+        XCTAssertEqual(model.sleepEnd.map { Int($0.timeIntervalSince1970) }, wakeTs)
+        XCTAssertGreaterThan(model.asleepMinutes ?? 0, 400)
+
+        let detail = NativeSleepPageDetail.make(
+            dayKey: dayKey, days: [day], sleeps: sleeps, workouts: [], importedSleep: [:]
+        )
+        XCTAssertEqual(detail.hypnogram.first?.startTs, bedTs)
+        XCTAssertEqual(detail.hypnogram.last?.endTs, wakeTs)
+    }
+
+    func testEditedImportedSleepRecomputesPerformanceAndDebt() throws {
+        let dayKey = "2026-10-10"
+        let wake = localDate(year: 2026, month: 10, day: 10, hour: 7, minute: 0)
+        let bedTs = Int(wake.timeIntervalSince1970) - 8 * 3600
+        let wakeTs = Int(wake.timeIntervalSince1970)
+        let day = metric(day: dayKey, recovery: 70)
+        let imported: [String: ImportedSleepFigures] = [
+            dayKey: ImportedSleepFigures(performancePct: 99, consistencyPct: 88, needMin: 450, debtMin: 5)
+        ]
+
+        // Unedited imported night keeps WHOOP's imported performance and debt.
+        let unedited = CachedSleepSession(
+            startTs: bedTs, endTs: wakeTs, efficiency: 0.90, restingHr: 52, avgHrv: 60,
+            stagesJSON: stagesJSON(start: bedTs, light: 260 * 60, deep: 80 * 60, rem: 90 * 60, awake: 50 * 60),
+            userEdited: false
+        )
+        let before = NativeBandScores.resolve(days: [day], sleeps: [unedited], importedSleep: imported)
+        XCTAssertEqual(before.byDay[dayKey]?.sleepPerformance, 99)
+        XCTAssertEqual(before.byDay[dayKey]?.sleepDebt, 5)
+
+        // Trimming 60 minutes off an imported night must drop Sleep Performance and increase Debt.
+        let editedBedTs = bedTs + 60 * 60
+        let edited = CachedSleepSession(
+            startTs: bedTs, endTs: wakeTs, efficiency: 0.88, restingHr: 52, avgHrv: 60,
+            stagesJSON: stagesJSON(start: editedBedTs, light: 200 * 60, deep: 80 * 60, rem: 90 * 60, awake: 50 * 60),
+            userEdited: true, startTsAdjusted: editedBedTs
+        )
+        let after = NativeBandScores.resolve(days: [day], sleeps: [edited], importedSleep: imported)
+        let afterPerf = try XCTUnwrap(after.byDay[dayKey]?.sleepPerformance)
+        let afterDebt = try XCTUnwrap(after.byDay[dayKey]?.sleepDebt)
+        XCTAssertLessThan(afterPerf, 99)
+        XCTAssertGreaterThan(afterDebt, 5)
+    }
+
     // MARK: - fixtures
 
     private func strapHistory(days n: Int, lastNoopRecovery: Double)

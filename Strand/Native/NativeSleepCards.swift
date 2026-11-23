@@ -543,7 +543,7 @@ struct NativeSleepStressPlot: View {
                         series: .value("Segment", index)
                     )
                     .foregroundStyle(NativeStressMonitorMath.lineGradient(style: style, values: segment.map(\.value)))
-                    .interpolationMethod(.linear)
+                    .interpolationMethod(.monotone)
                     .lineStyle(StrokeStyle(lineWidth: 2.5))
                     .accessibilityLabel(model.pointTimeText[point.time.timeIntervalSince1970] ?? NativeScopeFormat.time(point.time))
                     .accessibilityValue(String(format: "%.1f", point.value))

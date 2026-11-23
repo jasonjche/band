@@ -291,12 +291,7 @@ enum NativeHealthspanBuild {
             byDay[m.day] = row
         }
 
-        let sleepsByDay = Dictionary(grouping: sleeps) {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs)))
-        }
-        for (day, sessions) in sleepsByDay {
-            guard let night = sessions.max(by: { ($0.endTs - $0.effectiveStartTs) < ($1.endTs - $1.effectiveStartTs) })
-            else { continue }
+        for (day, night) in NativeDayLogic.mainSleepByDay(in: sleeps) {
             var row = slot(day)
             row.sleepOnsetMin = clockMin(night.effectiveStartTs)
             row.sleepWakeMin = clockMin(night.endTs)

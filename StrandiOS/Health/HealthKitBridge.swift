@@ -1627,16 +1627,22 @@ final class HealthKitBridge: ObservableObject {
                                                limit: 20_000)
             }
             let hrmax = profile?.hrMax ?? Double(StrainScorer.defaultMaxHR())
+            let sport = Self.sportName(workout.workoutActivityType)
             let scored = AppleWorkoutImport.scored(samples: samples, maxHR: hrmax)
+            let zoneSet = profile.map { repo.displayZoneSet(for: $0) }
+                ?? HRZones.zones(maxHR: hrmax, restingHR: BandStrain.defaultRestingHR)
+            let zonesJSON = WorkoutCatalog.isRecovery(sport)
+                ? nil
+                : WorkoutZones.encode(from: samples, zoneSet: zoneSet)
             rows.append(WorkoutRow(
                 startTs: startTs, endTs: endTs,
-                sport: Self.sportName(workout.workoutActivityType),
+                sport: sport,
                 source: HealthKitBridge.appleWorkoutSource,
                 durationS: workout.duration > 0 ? workout.duration : Double(endTs - startTs),
                 energyKcal: workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()),
                 avgHr: scored?.avgHr, maxHr: scored?.maxHr, strain: scored?.strain100,
                 distanceM: workout.totalDistance?.doubleValue(for: .meter()),
-                zonesJSON: nil, notes: nil, steps: steps))
+                zonesJSON: zonesJSON, notes: nil, steps: steps))
         }
         return rows
     }
@@ -1717,6 +1723,8 @@ final class HealthKitBridge: ObservableObject {
         guard !needed.isEmpty else { return }
         let hkStore = store
         let maxHR = repo.strainProfile?.hrMax ?? Double(StrainScorer.defaultMaxHR())
+        let zoneSet = repo.strainProfile.map { repo.displayZoneSet(for: $0) }
+            ?? HRZones.zones(maxHR: maxHR, restingHR: BandStrain.defaultRestingHR)
         // Score a workout as soon as its Apple HR lands, so it never sits at "—" or 0 until the
         // next one-shot backfill.
         let scored: [WorkoutRow] = await runUnescalated(priority: .utility) {
@@ -1728,8 +1736,25 @@ final class HealthKitBridge: ObservableObject {
                 let samples = await HealthKitBridge.fetchHeartRateSamples(from: start, to: end, store: hkStore)
                 if let samples {
                     AppleWorkoutHRStore.store(samples, startTs: row.startTs, sport: row.sport)
-                    if let next = AppleWorkoutImport.filled(row, samples: samples, maxHR: maxHR) {
-                        scored.append(next)
+                    let base = AppleWorkoutImport.filled(row, samples: samples, maxHR: maxHR)
+                    let computedZones = (WorkoutZones.percents(row.zonesJSON) == nil
+                                         && !WorkoutCatalog.isRecovery(row.sport))
+                        ? WorkoutZones.encode(from: samples, zoneSet: zoneSet)
+                        : nil
+                    if let base {
+                        scored.append(WorkoutRow(
+                            startTs: base.startTs, endTs: base.endTs, sport: base.sport, source: base.source,
+                            durationS: base.durationS, energyKcal: base.energyKcal,
+                            avgHr: base.avgHr, maxHr: base.maxHr, strain: base.strain,
+                            distanceM: base.distanceM, zonesJSON: computedZones ?? base.zonesJSON,
+                            notes: base.notes, steps: base.steps))
+                    } else if let computedZones {
+                        scored.append(WorkoutRow(
+                            startTs: row.startTs, endTs: row.endTs, sport: row.sport, source: row.source,
+                            durationS: row.durationS, energyKcal: row.energyKcal,
+                            avgHr: row.avgHr, maxHr: row.maxHr, strain: row.strain,
+                            distanceM: row.distanceM, zonesJSON: computedZones,
+                            notes: row.notes, steps: row.steps))
                     }
                 }
             }

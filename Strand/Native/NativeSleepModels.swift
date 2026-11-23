@@ -39,12 +39,7 @@ enum NativeSleepNeed {
             return nil
         }
         let metric = days.last { $0.day == dayKey }
-        let session = sleeps
-            .filter {
-                NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
-            }
-            .sorted { ($0.endTs - $0.effectiveStartTs) > ($1.endTs - $1.effectiveStartTs) }
-            .first
+        let session = NativeDayLogic.mainSleep(in: sleeps, for: dayKey)
         let hours = NativeBandScores.nightSleep(metric: metric, session: session).asleep
         let percent = scored.hoursVsNeeded ?? hours.flatMap { asleep in
             asleep > 0 ? asleep / need * 100 : nil
@@ -843,14 +838,9 @@ enum NativeSleepConsistency {
         limit: Int = chartNights
     ) -> [NativeSleepNight] {
         let keys = NativeWeek.lastSevenKeys(ending: dayKey).suffix(limit)
-        let byDay = Dictionary(grouping: sleeps) {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs)))
-        }
+        let mainByDay = NativeDayLogic.mainSleepByDay(in: sleeps)
         return keys.compactMap { key in
-            let blocks = (byDay[key] ?? []).sorted {
-                ($0.endTs - $0.effectiveStartTs) > ($1.endTs - $1.effectiveStartTs)
-            }
-            guard let main = blocks.first, main.endTs > main.effectiveStartTs else { return nil }
+            guard let main = mainByDay[key], main.endTs > main.effectiveStartTs else { return nil }
             return NativeSleepNight(
                 key: key,
                 bedtime: Date(timeIntervalSince1970: TimeInterval(main.effectiveStartTs)),
@@ -1241,14 +1231,9 @@ enum NativeSleepWeek {
     }
 
     static func timeInBedPoints(todayKey: String, sleeps: [CachedSleepSession]) -> [NativeDayPoint] {
-        let byDay = Dictionary(grouping: sleeps) {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs)))
-        }
+        let mainByDay = NativeDayLogic.mainSleepByDay(in: sleeps)
         return NativeWeek.lastSevenKeys(ending: todayKey).map { key in
-            let blocks = (byDay[key] ?? []).sorted {
-                ($0.endTs - $0.effectiveStartTs) > ($1.endTs - $1.effectiveStartTs)
-            }
-            guard let main = blocks.first, main.endTs > main.effectiveStartTs else {
+            guard let main = mainByDay[key], main.endTs > main.effectiveStartTs else {
                 return NativeDayPoint(key: key, value: .nan)
             }
             let bed = Date(timeIntervalSince1970: TimeInterval(main.effectiveStartTs))
@@ -1487,9 +1472,7 @@ struct NativeSleepPageDetail {
     ) -> NativeSleepPageDetail {
         let metric = days.last { $0.day == dayKey }
         let prior = Array(days.filter { $0.day < dayKey }.suffix(30))
-        let session = sleeps.last {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
-        }
+        let session = NativeDayLogic.mainSleep(in: sleeps, for: dayKey)
         // Prefer the Repository per-row cache. Re-decoding stagesJSON here used to run on every
         // Sleep-page body rebuild (400 nights × JSONSerialization).
         let segments: [StageSegment]
@@ -1545,12 +1528,7 @@ struct NativeSleepPageDetail {
     ) -> [NativeSleepStageDetail] {
         let metric = days.last { $0.day == dayKey }
         let prior = Array(days.filter { $0.day < dayKey }.suffix(30))
-        let session = sleeps
-            .filter {
-                NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
-            }
-            .sorted { ($0.endTs - $0.effectiveStartTs) > ($1.endTs - $1.effectiveStartTs) }
-            .first
+        let session = NativeDayLogic.mainSleep(in: sleeps, for: dayKey)
         let night = NativeBandScores.nightSleep(metric: metric, session: session)
         let inBed = inBedMinutes(dayKey: dayKey, sleeps: sleeps) ?? night.inbed
         let asleep = night.asleep
@@ -1576,13 +1554,8 @@ struct NativeSleepPageDetail {
     }
 
     static func inBedMinutes(dayKey: String, sleeps: [CachedSleepSession]) -> Double? {
-        let session = sleeps
-            .filter {
-                NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
-            }
-            .sorted { ($0.endTs - $0.effectiveStartTs) > ($1.endTs - $1.effectiveStartTs) }
-            .first
-        guard let session, session.endTs > session.effectiveStartTs else { return nil }
+        guard let session = NativeDayLogic.mainSleep(in: sleeps, for: dayKey),
+              session.endTs > session.effectiveStartTs else { return nil }
         return Double(session.endTs - session.effectiveStartTs) / 60
     }
 

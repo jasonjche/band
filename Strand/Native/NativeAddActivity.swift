@@ -230,6 +230,12 @@ struct NativeAddActivitySheet: View {
             return
         }
         let today = NativeDayLogic.logicalToday()
+        let restingHR = NativeStrain.restingHR(
+            day: repo.days.last { $0.day == today },
+            days: repo.days,
+            dayKey: today
+        )
+        let zoneRestingHR = HRZones.medianRestingHR(repo.days.compactMap(\.restingHr))
         guard let row = NativeLiveActivityLogic.makeRow(
             sport: session.sport,
             startTs: session.startTs,
@@ -237,18 +243,15 @@ struct NativeAddActivitySheet: View {
             elapsed: result.elapsed,
             samples: result.samples,
             maxHR: profile.effortHRmax ?? Double(profile.hrMax),
-            restingHR: NativeStrain.restingHR(
-                day: repo.days.last { $0.day == today },
-                days: repo.days,
-                dayKey: today
-            ),
+            restingHR: restingHR,
             profile: UserProfile(
                 weightKg: profile.weightKg,
                 heightCm: profile.heightCm,
                 age: Double(profile.age),
                 sex: profile.sex
             ),
-            route: result.route
+            route: result.route,
+            zoneSet: profile.displayZoneSet(restingHR: zoneRestingHR)
         ) else {
             dismiss()
             return
@@ -475,8 +478,10 @@ struct NativeAddPastActivityForm: View {
         .navigationTitle(editing == nil ? "Add Past Activity" : "Edit Activity")
         .modifier(NativeInlineTitle())
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+            if !embedded {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { save() }

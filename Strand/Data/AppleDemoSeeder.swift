@@ -284,7 +284,7 @@ enum AppleDemoSeeder {
     }
 
     private static func daytimeHr(_ hr: inout [HRSample], from: Int, hours: Int, rhr: Int, rng: inout SplitMix64) {
-        let to = from + hours * 3600
+        let to = min(from + hours * 3600, Int(Date().timeIntervalSince1970))
         var t = from
         while t < to {
             let hour = Calendar.current.component(.hour, from: Date(timeIntervalSince1970: TimeInterval(t)))

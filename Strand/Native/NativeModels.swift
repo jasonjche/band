@@ -249,9 +249,7 @@ enum NativeDay {
                      importedSleep: [String: ImportedSleepFigures] = [:],
                      highSleepStress: Double? = nil,
                      liveStrain: Double? = nil) -> Model {
-        let sleepSession = sleeps.last {
-            NativeDayLogic.sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == todayKey
-        }
+        let sleepSession = NativeDayLogic.mainSleep(in: sleeps, for: todayKey)
         let today = days.last { $0.day == todayKey }
         let viewingToday = todayKey == NativeDayLogic.logicalToday(now: now)
         let scores = NativeBandScores.resolve(

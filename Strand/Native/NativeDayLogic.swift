@@ -104,6 +104,62 @@ enum NativeDayLogic {
         logicalToday(now: end)
     }
 
+    /// Canonical main sleep session for a wake day. Uses `SleepStageTotals.mainNightIndex`
+    /// (duration + overnight alignment) so a daytime nap never replaces the overnight sleep.
+    static func mainSleep(in sleeps: [CachedSleepSession], for dayKey: String) -> CachedSleepSession? {
+        let daySleeps = sleeps.filter {
+            sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
+        }
+        return mainSleep(fromDaySessions: daySleeps)
+    }
+
+    /// Canonical main sleep among sessions already scoped to one wake day.
+    static func mainSleep(fromDaySessions sessions: [CachedSleepSession]) -> CachedSleepSession? {
+        guard sessions.count > 1 else { return sessions.first }
+        let blocks = sessions.map {
+            SleepStageTotals.NightBlock(start: $0.effectiveStartTs, end: $0.endTs)
+        }
+        let refEnd = sessions[0].endTs
+        let offsetSec = TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(refEnd)))
+        if let idx = SleepStageTotals.mainNightIndex(blocks, offsetSec: offsetSec) {
+            return sessions[idx]
+        }
+        return sessions.max { ($0.endTs - $0.effectiveStartTs) < ($1.endTs - $1.effectiveStartTs) }
+    }
+
+    /// Canonical main sleep per wake day.
+    static func mainSleepByDay(in sleeps: [CachedSleepSession]) -> [String: CachedSleepSession] {
+        let byDay = Dictionary(grouping: sleeps) {
+            sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs)))
+        }
+        var result: [String: CachedSleepSession] = [:]
+        result.reserveCapacity(byDay.count)
+        for (day, daySleeps) in byDay {
+            if let main = mainSleep(fromDaySessions: daySleeps) {
+                result[day] = main
+            }
+        }
+        return result
+    }
+
+    /// Non-main sleep sessions (naps) ending on `dayKey`, ordered chronologically.
+    static func naps(in sleeps: [CachedSleepSession], for dayKey: String) -> [CachedSleepSession] {
+        let daySleeps = sleeps.filter {
+            sleepSessionDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) == dayKey
+        }
+        guard daySleeps.count > 1, let main = mainSleep(fromDaySessions: daySleeps) else { return [] }
+        var droppedMain = false
+        return daySleeps
+            .filter { session in
+                if !droppedMain && session.startTs == main.startTs && session.endTs == main.endTs {
+                    droppedMain = true
+                    return false
+                }
+                return true
+            }
+            .sorted { $0.effectiveStartTs < $1.effectiveStartTs }
+    }
+
     /// Seven ticks ending `todayKey`. A day is checked only when a journal entry exists for it.
     static func journalChecks(entries: [JournalEntry], todayKey: String) -> [Bool] {
         let days = Set(entries.map(\.day))

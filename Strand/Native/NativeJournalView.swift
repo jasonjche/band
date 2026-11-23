@@ -515,11 +515,7 @@ private struct NativeJournalLogRow: View, Equatable {
 
     private func numericLabel(_ follow: NativeJournalFollowUp) -> String {
         let value = quantity ?? follow.defaultQuantity
-        let number = value.rounded() == value ? String(Int(value.rounded())) : String(format: "%g", value)
-        if let unit = follow.unitLabel, !unit.isEmpty {
-            return "\(number) \(unit)"
-        }
-        return number
+        return NativeJournalFollowUp.formatQuantity(value, unit: follow.unitLabel)
     }
 }
 
