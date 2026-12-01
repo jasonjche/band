@@ -247,9 +247,9 @@ enum NativeDerivedSeries {
         )
     }
 
-    /// Busts cached minute-stress after the orthostatic waking floor / walking hold landed.
+    /// Busts cached minute-stress after the orthostatic waking floor / walking hold / exercise exclusion landed.
     static let stressCalibrationTag =
-        "ortho:\(Int(NativeHomeCharts.wakeOrthostaticBPM)):\(Int(NativeHomeCharts.sleepOrthostaticBPM))"
+        "ortho:\(Int(NativeHomeCharts.wakeOrthostaticBPM)):\(Int(NativeHomeCharts.sleepOrthostaticBPM)):excl:tanh15"
 
     static func stressLiveHRFingerprint(bucketCount: Int, lastTs: Int) -> String {
         "hr:\(bucketCount):\(lastTs)"

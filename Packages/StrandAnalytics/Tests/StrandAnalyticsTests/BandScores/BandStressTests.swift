@@ -14,13 +14,15 @@ final class BandStressTests: XCTestCase {
     }
 
     func testSameRelativeElevationMatchesAcrossRestingHR() {
-        let a = BandStress.score(bpm: 55 + 12, isAsleep: false, baselines: rhr55)
-        let b = BandStress.score(bpm: 75 + 12, isAsleep: false, baselines: rhr75)
-        XCTAssertEqual(a, 1.0, accuracy: 1e-9)
+        let a = BandStress.score(bpm: 55 + 15, isAsleep: false, baselines: rhr55)
+        let b = BandStress.score(bpm: 75 + 15, isAsleep: false, baselines: rhr75)
+        XCTAssertGreaterThanOrEqual(a, 1.0)
+        XCTAssertLessThan(a, 2.0)
         XCTAssertEqual(a, b, accuracy: 1e-9)
         let highA = BandStress.score(bpm: 55 + 24, isAsleep: false, baselines: rhr55)
         let highB = BandStress.score(bpm: 75 + 24, isAsleep: false, baselines: rhr75)
-        XCTAssertEqual(highA, 2.0, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(highA, 2.0)
+        XCTAssertLessThan(highA, 3.0)
         XCTAssertEqual(highA, highB, accuracy: 1e-9)
     }
 
@@ -30,6 +32,7 @@ final class BandStressTests: XCTestCase {
         XCTAssertLessThan(medium, 2)
         let high = BandStress.score(bpm: 55 + 30, isAsleep: false, baselines: rhr55)
         XCTAssertGreaterThanOrEqual(high, 2)
+        XCTAssertLessThan(high, 3)
     }
 
     func testWorkoutBucketIsExcluded() {
@@ -48,8 +51,9 @@ final class BandStressTests: XCTestCase {
         XCTAssertEqual(resolved.sleepRestingHR, BandStress.defaultRestingHR)
         XCTAssertNil(resolved.rmssd)
         XCTAssertEqual(BandStress.defaultRestingHR, 60, accuracy: 0)
-        let v = BandStress.score(bpm: 72, isAsleep: false, baselines: .fallback)
-        XCTAssertEqual(v, 1.0, accuracy: 1e-9)
+        let v = BandStress.score(bpm: 75, isAsleep: false, baselines: .fallback)
+        XCTAssertGreaterThanOrEqual(v, 1.0)
+        XCTAssertLessThan(v, 2.0)
     }
 
     func testRecentMedianUsedWhenDayRHRMissing() {
@@ -76,15 +80,15 @@ final class BandStressTests: XCTestCase {
         XCTAssertEqual(wakeAtSleepRHR, 0, accuracy: 1e-9)
         let elevatedSleep = BandStress.score(bpm: 79, isAsleep: true, baselines: split)
         let sameHRWake = BandStress.score(bpm: 79, isAsleep: false, baselines: split)
-        XCTAssertEqual(elevatedSleep, 2.0, accuracy: 1e-9)
-        XCTAssertEqual(sameHRWake, (79 - 70) / 12, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(elevatedSleep, 2.0)
+        XCTAssertLessThan(sameHRWake, 1.5)
         XCTAssertGreaterThan(elevatedSleep, sameHRWake)
     }
 
     func testHRVSuppressionRaisesScoreHROnlyStillWorks() {
-        let hrOnly = BandStress.score(bpm: 67, rmssd: nil, isAsleep: false, baselines: rhr55)
-        let withHRV = BandStress.score(bpm: 67, rmssd: 10, isAsleep: false, baselines: rhr55)
-        XCTAssertEqual(hrOnly, 1.0, accuracy: 1e-9)
+        let hrOnly = BandStress.score(bpm: 70, rmssd: nil, isAsleep: false, baselines: rhr55)
+        let withHRV = BandStress.score(bpm: 70, rmssd: 10, isAsleep: false, baselines: rhr55)
+        XCTAssertGreaterThanOrEqual(hrOnly, 1.0)
         XCTAssertGreaterThan(withHRV, hrOnly)
         XCTAssertLessThan(withHRV, 2)
     }
@@ -122,7 +126,7 @@ final class BandStressTests: XCTestCase {
     func testWorkoutOverlapAndClamps() {
         XCTAssertTrue(BandStress.overlaps(bucketTs: 1_080, start: 1_100, end: 1_400))
         XCTAssertFalse(BandStress.overlaps(bucketTs: 1_000, start: 1_100, end: 1_400))
-        XCTAssertEqual(BandStress.score(bpm: 200, isAsleep: false, baselines: rhr55), 3, accuracy: 1e-9)
+        XCTAssertEqual(BandStress.score(bpm: 200, isAsleep: false, baselines: rhr55), 3, accuracy: 1e-3)
         XCTAssertEqual(BandStress.score(bpm: 40, isAsleep: false, baselines: rhr55), 0, accuracy: 1e-9)
     }
 

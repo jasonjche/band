@@ -216,6 +216,14 @@ struct NativeHomeView: View {
                         profileHandle = profile
                     }
                 )
+                HomeWorkoutSavedSink { savedStartTs in
+                    Task {
+                        await reload()
+                        if let savedStartTs {
+                            path.wrappedValue.append(NativeActivityRoute(startTs: savedStartTs))
+                        }
+                    }
+                }
             }
             .navigationTitle("Home")
             .environment(\.nativeSelectedDay, selectedDay)
@@ -565,6 +573,7 @@ struct NativeHomeView: View {
         NativeChrome.section("My Day")
         HomeActivitiesCard(
             items: activityItems,
+            showsOngoingActivity: selectedKey == NativeDayLogic.logicalToday(),
             onSleep: {
                 continuityID.select(.homeActivitySleep)
                 path.wrappedValue.append(TabRoute.sleep)
@@ -1457,6 +1466,7 @@ struct HomeActivityItem: Identifiable, Equatable {
 
 struct HomeActivitiesCard: View {
     var items: [HomeActivityItem]
+    var showsOngoingActivity: Bool = false
     var onSleep: () -> Void
     var onActivity: (Int) -> Void
     var onAdd: (() -> Void)? = nil
@@ -1478,12 +1488,19 @@ struct HomeActivitiesCard: View {
                     .accessibilityLabel("Add Activity")
                 }
             }
+            if showsOngoingActivity {
+                HomeOngoingActivityBanner()
+            }
             if items.isEmpty {
-                Text("No activities")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 8)
+                if !showsOngoingActivity {
+                    Text("No activities")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
+                } else {
+                    HomeActivitiesEmptyUnlessOngoing()
+                }
             } else {
                 VStack(spacing: 0) {
                     let firstID = items.first?.id
@@ -1975,8 +1992,16 @@ enum NativeHomeCharts {
             recovery: recovery,
             smoothRadius: 0
         )
+        // Omit workout and post-workout recovery buckets before smoothing so exercise HR
+        // never spikes the stress line to 3.0 or bleeds into surrounding calm minutes.
+        let exerciseSpans = timeline.exclusions.filter { $0.kind == .workout || $0.kind == .recovery }
+        let nonExercise = timeline.hours.filter { point in
+            !exerciseSpans.contains { span in
+                BandStress.overlaps(bucketTs: point.ts, start: span.startTs, end: span.endTs)
+            }
+        }
         let held = holdWalkingStress(
-            hours: timeline.hours,
+            hours: nonExercise,
             activityBuckets: activityBuckets,
             workouts: workouts
         )
@@ -2297,6 +2322,38 @@ struct HomeAddActivitySheet: View {
 
     var body: some View {
         NativeAddActivitySheet(onSaved: onSaved)
+    }
+}
+
+/// Isolated leaf so Home shows "No activities" only when no live workout banner is active.
+private struct HomeActivitiesEmptyUnlessOngoing: View {
+    @EnvironmentObject private var workoutSession: NativeWorkoutSessionController
+
+    var body: some View {
+        if !workoutSession.isActive {
+            Text("No activities")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
+        }
+    }
+}
+
+/// Isolated sink observing finished live workouts so `NativeHomeView` never re-diffs on HR/GPS ticks.
+private struct HomeWorkoutSavedSink: View {
+    @EnvironmentObject private var workoutSession: NativeWorkoutSessionController
+    var onSaved: (Int?) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onReceive(workoutSession.$savedWorkoutSeq.dropFirst()) { _ in
+                let startTs = workoutSession.pendingSavedStartTs
+                workoutSession.pendingSavedStartTs = nil
+                onSaved(startTs)
+            }
     }
 }
 

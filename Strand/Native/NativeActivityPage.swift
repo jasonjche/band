@@ -88,7 +88,9 @@ enum NativeActivityPageLogic {
         heartRateRecovery: Int? = nil,
         priorHeartRateRecovery: [Double] = [],
         steps: Int? = nil,
-        muscular: ActivityScoring.Muscular? = nil
+        muscular: ActivityScoring.Muscular? = nil,
+        heightCm: Double = 172,
+        sex: String = "male"
     ) -> Model {
         let sameAll = sameSport(as: workout, in: prior, windowDays: nil)
         let sameWindow = sameSport(as: workout, in: prior, windowDays: statsWindowDays)
@@ -127,7 +129,10 @@ enum NativeActivityPageLogic {
                 same: sameWindow,
                 sport: sport,
                 heartRateRecovery: isRecovery ? nil : heartRateRecovery,
-                priorHeartRateRecovery: priorHeartRateRecovery
+                priorHeartRateRecovery: priorHeartRateRecovery,
+                stepCount: stepCount,
+                heightCm: heightCm,
+                sex: sex
             ),
             isManual: WorkoutSource.classify(workout.source) == .manual,
             hasStrain: strain != nil,
@@ -301,7 +306,10 @@ enum NativeActivityPageLogic {
         same: [WorkoutRow],
         sport: String,
         heartRateRecovery: Int?,
-        priorHeartRateRecovery: [Double]
+        priorHeartRateRecovery: [Double],
+        stepCount: Int?,
+        heightCm: Double,
+        sex: String
     ) -> [Stat] {
         var rows: [Stat] = []
         if let hr = workout.avgHr {
@@ -336,13 +344,25 @@ enum NativeActivityPageLogic {
                 "flame.fill", heart: false, unit: "cal"
             ))
         }
-        if let meters = workout.distanceM, meters > 0 {
+        let resolvedMeters: (meters: Double, estimated: Bool)? = {
+            if let meters = workout.distanceM, meters > 0 {
+                return (meters, false)
+            }
+            if let estimated = NativeLiveActivityLogic.estimatedDistanceMeters(
+                steps: stepCount, sport: workout.sport, heightCm: heightCm, sex: sex
+            ) {
+                return (estimated, true)
+            }
+            return nil
+        }()
+        if let resolvedMeters {
             let imperial = UserDefaults.standard.string(forKey: UnitPrefs.distanceSystemKey) != UnitSystem.metric.rawValue
             let perUnit = imperial ? 1609.344 : 1000.0
             let unit = imperial ? "mi" : "km"
-            let shown = meters / perUnit
+            let shown = resolvedMeters.meters / perUnit
             rows.append(stat(
-                "Distance", String(format: "%.2f", shown), shown,
+                resolvedMeters.estimated ? "Est. Distance" : "Distance",
+                String(format: "%.2f", shown), shown,
                 same.compactMap(\.distanceM).filter { $0 > 0 }.map { $0 / perUnit },
                 sport, "distance",
                 "point.topleft.down.to.point.bottomright.curvepath",
@@ -480,7 +500,9 @@ struct NativeActivityView: View {
             heartRateRecovery: heartRateRecoveryBpm,
             priorHeartRateRecovery: priorHeartRateRecovery,
             steps: activitySteps,
-            muscular: muscular
+            muscular: muscular,
+            heightCm: profileHandle?.heightCm ?? 172,
+            sex: profileHandle?.sex ?? "male"
         )
     }
 
@@ -504,7 +526,6 @@ struct NativeActivityView: View {
             pageModel = nil
             return
         }
-        percents = repo.parsedZones(for: found) ?? WorkoutZones.percents(found.zonesJSON)
         // Strap samples when they cover the workout, else the Apple Health samples stored for it.
         let series = await repo.workoutHeartRate(
             startTs: found.startTs, endTs: found.endTs,
@@ -514,8 +535,9 @@ struct NativeActivityView: View {
             series.samples.map { (ts: $0.ts, bpm: Double($0.bpm)) },
             seconds: NativeActivityPageLogic.hrBucketSeconds
         )
-        // Display-only. Zones, avg, max, and strain stay on the raw samples / row.
-        hr = NativeHRSmoothing.smooth(rawPoints)
+        // NativeActivityHRChart smooths once via NativeHRDisplay.line; keep rawPoints here so
+        // the chart isn't double-smoothed and the hero average stays on raw buckets.
+        hr = rawPoints
         let isRecovery = WorkoutCatalog.isRecovery(found.sport)
         let zones = zoneSet ?? HRZones.zones(
             maxHR: profileHandle?.effortHRmax ?? 197,
@@ -523,9 +545,13 @@ struct NativeActivityView: View {
         )
         if isRecovery {
             percents = nil
-        } else if percents == nil, !series.samples.isEmpty {
-            percents = NativeActivityPageLogic.zonePercents(from: series.samples, zoneSet: zones)
+        } else if !series.samples.isEmpty,
+                  let computed = NativeActivityPageLogic.zonePercents(from: series.samples, zoneSet: zones) {
+            // Recompute from the same samples and zoneSet the chart highlights so the two never disagree.
+            percents = computed
             if zoneSet == nil { zoneSet = zones }
+        } else {
+            percents = repo.parsedZones(for: found) ?? WorkoutZones.percents(found.zonesJSON)
         }
         let ticksPerStep = profileHandle?.stepTicksPerStep ?? 1
         activitySteps = await repo.workoutStepCount(
@@ -1163,10 +1189,12 @@ struct NativeActivityZoneRow: View {
 
 struct NativeActivityRouteMap: View {
     var points: [RouteMath.LatLng]
+    /// Live workout map caps Chaikin subdivision so GPU/Metal rendering stays light on battery.
+    var isLive: Bool = false
 
     var body: some View {
         if #available(iOS 17.0, macOS 14.0, *) {
-            NativeActivitySwiftMap(points: points)
+            NativeActivitySwiftMap(points: points, isLive: isLive)
         }
     }
 }
@@ -1174,9 +1202,19 @@ struct NativeActivityRouteMap: View {
 @available(iOS 17.0, macOS 14.0, *)
 private struct NativeActivitySwiftMap: View {
     var points: [RouteMath.LatLng]
+    var isLive: Bool = false
+    @Environment(\.nativeStyle) private var style
 
     private var coordinates: [CLLocationCoordinate2D] {
-        points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+        let displayed: [RouteMath.LatLng]
+        if isLive {
+            displayed = points.count > 250 ? points : RouteMath.smoothed(points, iterations: 1)
+        } else {
+            displayed = RouteMath.smoothed(points)
+        }
+        return displayed.map {
+            CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
+        }
     }
 
     private var region: MKCoordinateRegion {
@@ -1199,13 +1237,41 @@ private struct NativeActivitySwiftMap: View {
     }
 
     var body: some View {
+        let coords = coordinates
+        let routeColor = NativePaint.strain(style)
+        let casingColor = NativePaint.card(style)
         Map(position: .constant(.region(region)), interactionModes: []) {
-            MapPolyline(coordinates: coordinates)
-                .stroke(Color.primary, lineWidth: 3)
+            MapPolyline(coordinates: coords)
+                .stroke(
+                    casingColor.opacity(0.9),
+                    style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round)
+                )
+            MapPolyline(coordinates: coords)
+                .stroke(
+                    routeColor,
+                    style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
+                )
+            if coords.count >= 2, let start = coords.first, let finish = coords.last {
+                Annotation("", coordinate: start, anchor: .center) {
+                    routePin(fill: NativePaint.recovery(style), ring: casingColor)
+                }
+                Annotation("", coordinate: finish, anchor: .center) {
+                    routePin(fill: NativePaint.heart(style), ring: casingColor)
+                }
+            }
         }
+        .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
         .disabled(true)
         .allowsHitTesting(false)
         .accessibilityLabel("Workout route")
+    }
+
+    private func routePin(fill: Color, ring: Color) -> some View {
+        Circle()
+            .fill(fill)
+            .frame(width: 10, height: 10)
+            .overlay(Circle().strokeBorder(ring, lineWidth: 2))
+            .shadow(color: Color.black.opacity(0.2), radius: 2, y: 1)
     }
 }
 

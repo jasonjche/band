@@ -199,7 +199,7 @@ struct NativeStressPage: View {
         let nextHours = timeline.hours.filter { $0.time <= nextNow }
         guard key == dayKey else { return }
         let summaryHours = NativeStressHistory.excluding(nextHours, timeline.exclusions)
-        let nextLevel = NativeStressResolver.level(hours: nextHours, days: days, todayKey: key)
+        let nextLevel = NativeStressResolver.level(hours: summaryHours, days: days, todayKey: key)
         let nextHigh = NativeStressHistory.timeInHighMinutes(summaryHours)
         var minuteMeans: [String: Double] = [:]
         if let mean = NativeScopeSeries.mean(summaryHours.map(\.value)) {

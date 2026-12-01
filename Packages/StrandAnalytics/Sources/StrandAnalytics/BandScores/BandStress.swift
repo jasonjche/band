@@ -21,13 +21,14 @@ public enum BandStress {
     /// Prior nights used when today's `restingHr` / `avgHrv` is missing.
     public static let recentBaselineDays = 30
 
-    /// Linear bpm per 0–3 band. High (2.0) is +24 bpm over the state baseline.
-    /// DaytimeStress's validated High margin is +15 bpm over a daytime P10 floor
-    /// via logistic squash (baseline → 1.5). Sitting at rest must read Low, so
-    /// this is a linear ramp from overnight RHR instead. 12 is the round width
-    /// that puts ordinary daytime (about RHR+14 on the plausibility set) in
-    /// Medium and sitting near RHR in Low.
-    public static let bpmPerBand: Double = 12
+    /// Elevation scale (bpm per unit) aligned with `DaytimeStress.baselineRelativeHighMarginBPM`
+    /// (validated on a 26-day Oura-reference set). Paired with `saturationScale`, sitting at rest
+    /// reads Low (0), +15 bpm reads Medium (~1.5), +22 bpm enters High (≥2.0), and higher spikes
+    /// saturate smoothly toward 3.0 instead of hard-clamping at 3.0.
+    public static let bpmPerBand: Double = 15
+
+    /// Soft-saturation divisor for `3 * tanh(raw / saturationScale)`.
+    public static let saturationScale: Double = 1.8
 
     /// RMSSD milliseconds per band, used only when the bucket has enough R-R.
     /// Typical night-to-night RMSSD spread is about 10–20 ms.
@@ -168,7 +169,8 @@ public enum BandStress {
         } else {
             raw = hrTerm
         }
-        return clamp(raw, 0, 3)
+        guard raw > 0 else { return 0 }
+        return clamp(3.0 * tanh(raw / saturationScale), 0, 3)
     }
 
     /// RMSSD per `bucketSeconds` bucket via `HRVAnalyzer`. Buckets with too few
