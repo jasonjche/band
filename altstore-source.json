@@ -33,12 +33,12 @@
         "https://raw.githubusercontent.com/jasonjche/band/main/docs/screenshots/healthspan.png",
         "https://raw.githubusercontent.com/jasonjche/band/main/docs/screenshots/stress.png"
       ],
-      "version": "12.1.1",
-      "buildVersion": "440",
-      "versionDate": "2026-11-19",
-      "versionDescription": "Band 12.1.1. See the release notes for what changed.",
-      "downloadURL": "https://github.com/jasonjche/band/releases/download/v12.1.1/Band-ios-v12.1.1.ipa",
-      "size": 17908554,
+      "version": "12.1.2",
+      "buildVersion": "441",
+      "versionDate": "2026-12-15",
+      "versionDescription": "Band 12.1.2. Workout Live Activities, battery/BLE & HealthKit fixes, sleep/recovery/stress updates, and faster historical backfill.",
+      "downloadURL": "https://github.com/jasonjche/band/releases/download/v12.1.2/Band-ios-v12.1.2.ipa",
+      "size": 17827593,
       "minOSVersion": "17.0",
       "appPermissions": {
         "entitlements": [
@@ -83,6 +83,15 @@
         }
       ],
       "versions": [
+        {
+          "version": "12.1.2",
+          "buildVersion": "441",
+          "date": "2026-12-15",
+          "localizedDescription": "Band 12.1.2. Workout Live Activities, battery/BLE & HealthKit fixes, sleep/recovery/stress updates, and faster historical backfill.",
+          "downloadURL": "https://github.com/jasonjche/band/releases/download/v12.1.2/Band-ios-v12.1.2.ipa",
+          "size": 17827593,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "12.1.1",
           "buildVersion": "440",
