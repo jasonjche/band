@@ -66,6 +66,44 @@ enum RouteMath {
         return sum
     }
 
+    /// Display-only route smoothing: a gentle 3-point jitter filter followed by Chaikin corner-cutting
+    /// passes. Preserves exact start/end coordinates and leaves stored distance/polyline untouched.
+    static func smoothed(_ points: [LatLng], iterations: Int = 2) -> [LatLng] {
+        guard points.count >= 3 else { return points }
+        var cur = points
+        // Single gentle 3-point weighted average [0.2, 0.6, 0.2] to damp single-fix GPS spikes
+        // without erasing real turns.
+        var denoised: [LatLng] = []
+        denoised.reserveCapacity(cur.count)
+        denoised.append(cur[0])
+        for i in 1..<(cur.count - 1) {
+            let p0 = cur[i - 1], p1 = cur[i], p2 = cur[i + 1]
+            denoised.append(LatLng(
+                0.2 * p0.lat + 0.6 * p1.lat + 0.2 * p2.lat,
+                0.2 * p0.lon + 0.6 * p1.lon + 0.2 * p2.lon
+            ))
+        }
+        denoised.append(cur[cur.count - 1])
+        cur = denoised
+
+        let passes = max(0, min(iterations, cur.count > 600 ? 1 : 3))
+        for _ in 0..<passes {
+            var next: [LatLng] = []
+            next.reserveCapacity(cur.count * 2)
+            next.append(cur[0])
+            for i in 0..<(cur.count - 1) {
+                let a = cur[i], b = cur[i + 1]
+                let q = LatLng(0.75 * a.lat + 0.25 * b.lat, 0.75 * a.lon + 0.25 * b.lon)
+                let r = LatLng(0.25 * a.lat + 0.75 * b.lat, 0.25 * a.lon + 0.75 * b.lon)
+                next.append(q)
+                next.append(r)
+            }
+            next.append(cur[cur.count - 1])
+            cur = next
+        }
+        return cur
+    }
+
     /// Seconds per kilometre, or nil when distance is zero (pace undefined). Matches Android.
     static func paceSecPerKm(meters: Double, seconds: Double) -> Double? {
         meters <= 0 ? nil : seconds / (meters / 1000.0)
@@ -471,6 +509,18 @@ enum RouteStore {
 /// isolation is sound; the `@preconcurrency CLLocationManagerDelegate` extension below lets this
 /// `@MainActor` type satisfy the nonisolated delegate requirements (the same idiom `StandardHRSource`
 /// uses for its CoreBluetooth delegate).
+/// Battery-conscious CoreLocation tuning for outdoor workout tracking.
+///
+/// `kCLLocationAccuracyNearestTenMeters` + `.fitness` keeps GPS active outdoors (~5–10 m accuracy,
+/// well inside `TrackFilter`'s 50 m gate) while letting iOS duty-cycle the GNSS/Wi-Fi/cell fusion
+/// stack instead of running full-power continuous navigation (`kCLLocationAccuracyBest`). A 10 m
+/// distance filter halves background wakeups at running pace (~every 3–4 s instead of ~1.5 s)
+/// while still yielding dense, smooth routes.
+enum GpsPowerConfig {
+    static let desiredAccuracy: CLLocationAccuracy = kCLLocationAccuracyNearestTenMeters
+    static let distanceFilterMeters: CLLocationDistance = 10
+}
+
 @MainActor
 final class GpsWorkoutRecorder: NSObject, ObservableObject {
 
@@ -482,13 +532,17 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
     @Published private(set) var paceSecPerKm: Double?
     /// Number of accepted route points so far (lets the UI distinguish "recording, no fix yet" from "off").
     @Published private(set) var pointCount = 0
-    /// Live filtered track, same points `capturedRoute()` encodes. Empty until two fixes land.
-    @Published private(set) var points: [RouteMath.LatLng] = []
+    /// Live filtered track, same points `capturedRoute()` encodes. Exposed as a computed getter
+    /// rather than `@Published` so background fixes never copy the growing array or trigger MapKit
+    /// view diffs when no map is visible on screen.
+    var points: [RouteMath.LatLng] { track }
 
     private let manager = CLLocationManager()
     private var filter = TrackFilter()
     private var track: [RouteMath.LatLng] = []
     private var routePoints: [WorkoutRoutePoint] = []
+    /// Running O(1) sum of consecutive Haversine legs (matches `RouteMath.totalMeters(track)`).
+    private var runningDistanceM: Double = 0
     /// Points already written to `ActiveRouteStore`, so the throttle counts new ones rather than re-writing.
     private var persistedPointCount = 0
     /// The last banked point a `restore` adopted, until the first fix after it has been judged against it.
@@ -508,17 +562,13 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
     override init() {
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        // ~5 m between callbacks; TrackFilter still gates on accuracy + speed. Matches the cadence intent
-        // of Android's 2 s / 0 m platform request (let the filter, not the platform, do the gating).
-        manager.distanceFilter = 5
+        manager.desiredAccuracy = GpsPowerConfig.desiredAccuracy
+        manager.distanceFilter = GpsPowerConfig.distanceFilterMeters
         #if os(iOS)
-        // Keep the route accruing while the screen is off, matching Android's foreground-service capture.
-        // Safe only because the iOS target declares the `location` UIBackgroundMode (project.yml); setting
-        // this without that mode would crash when updates start.
-        manager.allowsBackgroundLocationUpdates = true
-        manager.pausesLocationUpdatesAutomatically = false
         manager.activityType = .fitness
+        // Keep background updates disarmed until a workout is actually recording.
+        manager.allowsBackgroundLocationUpdates = false
+        manager.pausesLocationUpdatesAutomatically = true
         #endif
     }
 
@@ -528,6 +578,7 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
     func start(startMs: Int64) {
         track.removeAll()
         routePoints.removeAll()
+        runningDistanceM = 0
         // A fresh arm owns no earlier route. Clearing here also drops one left behind by a session that
         // was killed and never ended, so it cannot be adopted by the next workout.
         persistedPointCount = 0
@@ -540,7 +591,6 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
         distanceM = 0
         paceSecPerKm = nil
         pointCount = 0
-        points = []
         rawFixCount = 0
         isRecording = true
 
@@ -572,14 +622,14 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
             persistedPointCount = banked.count
             restoredSeam = banked.last
             pointCount = track.count
-            points = track
-            distanceM = RouteMath.totalMeters(track)
+            runningDistanceM = RouteMath.totalMeters(track)
+            distanceM = runningDistanceM
             ActiveRouteStore.store(banked)
         }
         self.pausedDurationMs = max(0, pausedDurationMs)
         if let pausedAtMs {
             self.pausedAtMs = pausedAtMs
-            manager.stopUpdatingLocation()
+            endUpdates()
             isRecording = false
         }
     }
@@ -588,7 +638,7 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
     /// whatever was captured, possibly empty). Tears down location updates so no battery is spent after.
     @discardableResult
     func stop() -> [RouteMath.LatLng] {
-        manager.stopUpdatingLocation()
+        endUpdates()
         isRecording = false
         // Both End and Discard come through here, so clearing once covers both. `track` is left alone, so
         // `capturedRoute()` still returns the whole route to whoever is saving it.
@@ -601,7 +651,7 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
     func pause() {
         guard isRecording else { return }
         pausedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
-        manager.stopUpdatingLocation()
+        endUpdates()
         isRecording = false
     }
 
@@ -636,11 +686,26 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
         // Wrapped: a Mac with no location services, or an OEM quirk, must never crash the app — just
         // record nothing. Mirrors Android's try/catch around requestLocationUpdates (#101).
         guard CLLocationManager.locationServicesEnabled() else { return }
+        #if os(iOS)
+        // Arm background location only while a workout is actively recording.
+        manager.allowsBackgroundLocationUpdates = true
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.showsBackgroundLocationIndicator = true
+        #endif
         manager.startUpdatingLocation()
     }
 
+    fileprivate func endUpdates() {
+        manager.stopUpdatingLocation()
+        #if os(iOS)
+        manager.allowsBackgroundLocationUpdates = false
+        manager.pausesLocationUpdatesAutomatically = true
+        manager.showsBackgroundLocationIndicator = false
+        #endif
+    }
+
     /// Fold a batch of (already bound-checked at the source) fixes into the route, updating live
-    /// distance/pace. No-op when not recording.
+    /// distance/pace in O(1). No-op when not recording.
     fileprivate func ingest(_ fixes: [RawFix]) {
         guard isRecording else { return }
         rawFixCount += fixes.count
@@ -660,11 +725,15 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
                                      + "is further from it than running speed allows")
                         track.removeAll()
                         routePoints.removeAll()
+                        runningDistanceM = 0
                         distanceM = 0
                         pointCount = 0
                         persistedPointCount = 0
                         ActiveRouteStore.clear()
                     }
+                }
+                if let prev = track.last {
+                    runningDistanceM += RouteMath.haversineMeters(prev, pt)
                 }
                 track.append(pt)
                 routePoints.append(WorkoutRoutePoint(lat: fix.lat, lon: fix.lon,
@@ -677,15 +746,16 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
             persistedPointCount = routePoints.count
         }
         guard changed else { return }
-        pointCount = track.count
-        points = track
-        distanceM = RouteMath.totalMeters(track)
+        distanceM = runningDistanceM
         let elapsed = RouteMath.activeElapsedSeconds(
             startMs: startMs,
             nowMs: Int64(Date().timeIntervalSince1970 * 1000),
             pausedDurationMs: pausedDurationMs
         )
         paceSecPerKm = RouteMath.paceSecPerKm(meters: distanceM, seconds: elapsed)
+        // Publish pointCount LAST so subscribers reading distanceM / paceSecPerKm on `$pointCount`
+        // always see consistent values in a single hop.
+        pointCount = track.count
         // Workouts & GPS test mode: one GPS-fix-progress line tagged `.workouts` per batch that added a point,
         // showing raw fixes seen, how many the accuracy/speed filter accepted, and the running distance, so a
         // route that under-records (weak signal / denied permission) is visible. Zero-cost when off (the gate
@@ -712,7 +782,7 @@ extension GpsWorkoutRecorder: @preconcurrency CLLocationManagerDelegate {
             beginUpdates()
         case .denied, .restricted:
             // Revoked mid-session: stop streaming but keep whatever route was captured so far (honest).
-            manager.stopUpdatingLocation()
+            endUpdates()
         default:
             break
         }

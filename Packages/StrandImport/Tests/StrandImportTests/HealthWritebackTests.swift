@@ -395,4 +395,62 @@ final class HealthWritebackTests: XCTestCase {
         XCTAssertEqual(result.map(\.ts), [t, t + 5, t + 10, t + 15, t + 20])
         XCTAssertEqual(HealthWriteback.workoutHeartRateIntervalSeconds, 5)
     }
+
+    // MARK: - Incremental write-back fingerprinting
+
+    func testStableDigestIsDeterministicAndDetectsChanges() {
+        let a = HealthWriteback.stableDigest("1700000000:650;")
+        let b = HealthWriteback.stableDigest("1700000000:650;")
+        let c = HealthWriteback.stableDigest("1700000000:660;")
+        XCTAssertEqual(a, b)
+        XCTAssertNotEqual(a, c)
+    }
+
+    func testDiffDigestsFindsChangedAndRemovedKeysOnly() {
+        let prev = ["a": "1", "b": "2", "c": "3"]
+        let curr = ["a": "1", "b": "22", "d": "4"]
+        let diff = HealthWriteback.diffDigests(current: curr, previous: prev)
+        XCTAssertEqual(diff.changed, ["b", "d"])
+        XCTAssertEqual(diff.removed, ["c"])
+    }
+
+    func testIncrementalHeartRateSkipsUnchangedChunksAndOnlyRewritesActiveOrBackfilledChunks() {
+        let base = 1_700_000_100 - (1_700_000_100 % 900) // aligned to 15-min boundary
+        // Initial 30 minutes across two 15-min chunks.
+        let initial: [(ts: Int, bpm: Double)] = (0..<30).map { (base + $0 * 60, 62.0) }
+        let first = HealthWriteback.planIncrementalHeartRateWrite(
+            buckets: initial, previousDigests: [:], retainFromTs: base)
+        // Adjacent dirty chunks coalesce into ONE contiguous delete+save range on first run.
+        XCTAssertEqual(first.dirtyRanges.count, 1)
+        XCTAssertEqual(first.dirtyRanges[0].deleteStartTs, base)
+        XCTAssertEqual(first.dirtyRanges[0].deleteEndTs, base + 1800)
+        XCTAssertEqual(first.dirtyRanges[0].buckets.count, 30)
+
+        // Identical second pass -> ZERO dirty ranges (zero HealthKit writes).
+        let second = HealthWriteback.planIncrementalHeartRateWrite(
+            buckets: initial, previousDigests: first.updatedDigests, retainFromTs: base)
+        XCTAssertTrue(second.dirtyRanges.isEmpty)
+
+        // 3 new minutes land in chunk 3 -> ONLY chunk 3 is rewritten; chunks 1 & 2 stay untouched.
+        let appended = initial + (30..<33).map { (base + $0 * 60, 70.0) }
+        let third = HealthWriteback.planIncrementalHeartRateWrite(
+            buckets: appended, previousDigests: first.updatedDigests, retainFromTs: base)
+        XCTAssertEqual(third.dirtyRanges.count, 1)
+        XCTAssertEqual(third.dirtyRanges[0].deleteStartTs, base + 1800)
+        XCTAssertEqual(third.dirtyRanges[0].deleteEndTs, base + 2700)
+        XCTAssertEqual(third.dirtyRanges[0].buckets.count, 3)
+
+        // Retroactive backfill updates 1 minute in chunk 1 AND adds 1 minute in chunk 3 ->
+        // ONLY chunks 1 and 3 are dirty; chunk 2 stays completely untouched!
+        var backfilled = appended
+        backfilled[5] = (base + 5 * 60, 68.0)
+        backfilled.append((base + 33 * 60, 72.0))
+        let fourth = HealthWriteback.planIncrementalHeartRateWrite(
+            buckets: backfilled, previousDigests: third.updatedDigests, retainFromTs: base)
+        XCTAssertEqual(fourth.dirtyRanges.count, 2)
+        XCTAssertEqual(fourth.dirtyRanges[0].deleteStartTs, base)
+        XCTAssertEqual(fourth.dirtyRanges[0].deleteEndTs, base + 900)
+        XCTAssertEqual(fourth.dirtyRanges[1].deleteStartTs, base + 1800)
+        XCTAssertEqual(fourth.dirtyRanges[1].deleteEndTs, base + 2700)
+    }
 }

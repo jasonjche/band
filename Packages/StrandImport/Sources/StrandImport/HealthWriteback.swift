@@ -290,4 +290,138 @@ public enum HealthWriteback {
     public static func strandedSweepResult(swept: Set<String>, succeededThisRun: Set<String>) -> Set<String> {
         swept.union(succeededThisRun)
     }
+
+    // MARK: - Incremental write-back fingerprinting (prevents healthd & Watch nano-sync write storms)
+
+    /// Deterministic 64-bit FNV-1a hex digest. Stable across app launches (unlike Swift's random
+    /// `Hasher`), used to detect whether a HealthKit write-back batch or chunk actually changed
+    /// before issuing destructive `deleteObjects` + `save` mutations into `healthd`.
+    public static func stableDigest(_ text: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return String(hash, radix: 16)
+    }
+
+    /// Compare a current `[key: digest]` map against the previously persisted map.
+    /// Returns keys that are new or modified (`changed`) and keys that disappeared (`removed`).
+    public static func diffDigests(
+        current: [String: String],
+        previous: [String: String]
+    ) -> (changed: Set<String>, removed: Set<String>) {
+        var changed = Set<String>()
+        for (key, digest) in current where previous[key] != digest {
+            changed.insert(key)
+        }
+        var removed = Set<String>()
+        for key in previous.keys where current[key] == nil {
+            removed.insert(key)
+        }
+        return (changed, removed)
+    }
+
+    /// Chunk size (seconds) for incremental 1-minute heart-rate write-back. 15 minutes bounds each
+    /// steady-state rewrite to at most 15 HR samples instead of deleting/rewriting 48 hours (~2,880
+    /// samples) on every BLE offload, cutting `healthd` SQLite churn and Watch nano-sync traffic by >99%.
+    public static let hrChunkSeconds = 15 * 60
+
+    /// One contiguous dirty HR range to delete and rewrite in Apple Health.
+    public struct HeartRateDirtyRange: Equatable {
+        /// Inclusive chunk start timestamp (unix seconds, aligned to `hrChunkSeconds`).
+        public let deleteStartTs: Int
+        /// Exclusive chunk end timestamp (unix seconds).
+        public let deleteEndTs: Int
+        /// The buckets belonging to this contiguous dirty range, sorted ascending by `ts`.
+        public let buckets: [(ts: Int, bpm: Double)]
+
+        public static func == (lhs: HeartRateDirtyRange, rhs: HeartRateDirtyRange) -> Bool {
+            guard lhs.deleteStartTs == rhs.deleteStartTs,
+                  lhs.deleteEndTs == rhs.deleteEndTs,
+                  lhs.buckets.count == rhs.buckets.count else { return false }
+            for i in lhs.buckets.indices {
+                if lhs.buckets[i].ts != rhs.buckets[i].ts || lhs.buckets[i].bpm != rhs.buckets[i].bpm {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    /// Result of diffing the current HR buckets against previously written 15-minute chunk digests.
+    public struct HeartRateIncrementalPlan {
+        /// Contiguous dirty ranges that actually changed and must be deleted + saved. Empty when no
+        /// new or modified HR minutes landed (zero `healthd` writes).
+        public let dirtyRanges: [HeartRateDirtyRange]
+        /// Updated per-chunk digests (`"\(chunkStart)" -> digest`) to persist after saves succeed,
+        /// pruned to chunks within `[retainFromTs, ∞)`.
+        public let updatedDigests: [String: String]
+    }
+
+    /// Partition 1-minute HR buckets into fixed 15-minute chunks, compare each chunk's deterministic
+    /// digest against `previousDigests`, and coalesce adjacent changed chunks into contiguous ranges.
+    ///
+    /// Handles both steady-state live streaming (only the active 15-minute chunk changes) and
+    /// retroactive historical backfills (only the newly filled gap chunks change) without ever
+    /// rewriting untouched hours or suffering sliding-window boundary churn.
+    public static func planIncrementalHeartRateWrite(
+        buckets: [(ts: Int, bpm: Double)],
+        previousDigests: [String: String],
+        retainFromTs: Int,
+        chunkSeconds: Int = hrChunkSeconds
+    ) -> HeartRateIncrementalPlan {
+        let size = max(60, chunkSeconds)
+        var byChunk: [Int: [(ts: Int, bpm: Double)]] = [:]
+        for b in buckets {
+            let chunkStart = (b.ts / size) * size
+            byChunk[chunkStart, default: []].append(b)
+        }
+        var currentDigests: [String: String] = [:]
+        currentDigests.reserveCapacity(byChunk.count)
+        for (chunkStart, list) in byChunk {
+            let sorted = list.sorted { $0.ts < $1.ts }
+            byChunk[chunkStart] = sorted
+            var raw = ""
+            raw.reserveCapacity(sorted.count * 16)
+            for item in sorted {
+                let bpm10 = Int((item.bpm * 10.0).rounded())
+                raw += "\(item.ts):\(bpm10);"
+            }
+            currentDigests[String(chunkStart)] = stableDigest(raw)
+        }
+
+        let dirtyChunkStarts = byChunk.keys.sorted().filter { chunkStart in
+            let key = String(chunkStart)
+            return previousDigests[key] != currentDigests[key]
+        }
+
+        var ranges: [HeartRateDirtyRange] = []
+        for chunkStart in dirtyChunkStarts {
+            guard let chunkBuckets = byChunk[chunkStart], !chunkBuckets.isEmpty else { continue }
+            let chunkEnd = chunkStart + size
+            if let last = ranges.last, last.deleteEndTs == chunkStart {
+                ranges[ranges.count - 1] = HeartRateDirtyRange(
+                    deleteStartTs: last.deleteStartTs,
+                    deleteEndTs: chunkEnd,
+                    buckets: last.buckets + chunkBuckets)
+            } else {
+                ranges.append(HeartRateDirtyRange(
+                    deleteStartTs: chunkStart,
+                    deleteEndTs: chunkEnd,
+                    buckets: chunkBuckets))
+            }
+        }
+
+        // Retain digests for chunks still inside the lookback window plus newly written chunks so
+        // the dictionary stays bounded (~200 entries for 48h).
+        var merged = previousDigests.filter { key, _ in
+            guard let ts = Int(key) else { return false }
+            return ts + size >= retainFromTs
+        }
+        for (k, v) in currentDigests {
+            merged[k] = v
+        }
+        return HeartRateIncrementalPlan(dirtyRanges: ranges, updatedDigests: merged)
+    }
 }

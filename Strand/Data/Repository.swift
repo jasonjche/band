@@ -3522,6 +3522,49 @@ final class Repository: ObservableObject {
             _ = try? await store.deleteWorkouts(deviceId: id, sport: row.sport,
                                                 from: row.startTs, to: row.startTs)
         }
+        // If an imported activity-file workout is deleted, remove it from its own namespace and
+        // recompute (or clear) the day's aggregated activity-file step row so stale steps never linger.
+        if row.source == Self.activityFileSource {
+            _ = try? await store.deleteWorkouts(deviceId: Self.activityFileSource,
+                                                sport: row.sport,
+                                                from: row.startTs, to: row.startTs)
+            await reconcileActivityFileDailySteps(store: store, forTimestamp: row.startTs)
+        }
+    }
+
+    /// Recompute the `activity-file` source's daily step total for the local day containing `ts`,
+    /// deleting the cached daily row when no activity-file workout steps remain for that day.
+    func reconcileActivityFileDailySteps(store: WhoopStore, forTimestamp ts: Int) async {
+        let dayDate = Date(timeIntervalSince1970: TimeInterval(ts))
+        let dayStart = Calendar.current.startOfDay(for: dayDate)
+        let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: dayStart)
+            ?? dayStart.addingTimeInterval(86_400)
+        let dayKey = Self.localDayKey(dayDate)
+        let daySteps = (try? await store.sumWorkoutSteps(
+            deviceId: Self.activityFileSource,
+            from: Int(dayStart.timeIntervalSince1970),
+            to: Int(dayEnd.timeIntervalSince1970))) ?? 0
+        if daySteps > 0 {
+            let metric = DailyMetric(
+                day: dayKey,
+                totalSleepMin: nil,
+                efficiency: nil,
+                deepMin: nil,
+                remMin: nil,
+                lightMin: nil,
+                disturbances: nil,
+                restingHr: nil,
+                avgHrv: nil,
+                recovery: nil,
+                strain: nil,
+                exerciseCount: nil,
+                steps: daySteps
+            )
+            _ = try? await store.upsertDailyMetrics([metric], deviceId: Self.activityFileSource)
+        } else {
+            _ = try? await store.deleteDailyMetrics(
+                deviceId: Self.activityFileSource, from: dayKey, to: dayKey)
+        }
     }
 
     /// #64: merge two-or-more overlapping / adjacent MANUAL or DETECTED sessions into ONE manual session

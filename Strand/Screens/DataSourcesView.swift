@@ -776,13 +776,14 @@ struct DataSourcesView: View {
                     let dayStart = Calendar.current.startOfDay(for: activity.start)
                     let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: dayStart)
                         ?? dayStart.addingTimeInterval(86_400)
+                    let dayKey = Repository.localDayKey(activity.start)
                     let daySteps = (try? await store.sumWorkoutSteps(
                         deviceId: ActivityFileImporter.sourceId,
                         from: Int(dayStart.timeIntervalSince1970),
                         to: Int(dayEnd.timeIntervalSince1970))) ?? 0
                     if daySteps > 0 {
                         let metric = DailyMetric(
-                            day: Repository.localDayKey(activity.start),
+                            day: dayKey,
                             totalSleepMin: nil,
                             efficiency: nil,
                             deepMin: nil,
@@ -797,6 +798,9 @@ struct DataSourcesView: View {
                             steps: daySteps
                         )
                         try? await store.upsertDailyMetrics([metric], deviceId: ActivityFileImporter.sourceId)
+                    } else {
+                        _ = try? await store.deleteDailyMetrics(
+                            deviceId: ActivityFileImporter.sourceId, from: dayKey, to: dayKey)
                     }
                 }
 

@@ -1347,6 +1347,11 @@ struct NativeSleepRestorativePlotModel: Equatable {
         var id: String { series + key }
     }
 
+    struct Split: Equatable {
+        var deep: Double
+        var rem: Double
+    }
+
     var deep: [NativeDayPoint]
     var rem: [NativeDayPoint]
     var totals: [NativeDayPoint]
@@ -1355,9 +1360,17 @@ struct NativeSleepRestorativePlotModel: Equatable {
     var axisTicks: [Double]
     var ceiling: Double
     var average: Double?
+    var averageSplit: Split?
     var rangeLabel: String?
 
     static func stackOrder() -> [String] { ["REM", "Deep"] }
+
+    func split(for key: String) -> Split? {
+        let d = deep.first { $0.key == key || $0.day == key }.flatMap { $0.value.isFinite ? $0.value : nil }
+        let r = rem.first { $0.key == key || $0.day == key }.flatMap { $0.value.isFinite ? $0.value : nil }
+        guard d != nil || r != nil else { return nil }
+        return Split(deep: d ?? 0, rem: r ?? 0)
+    }
 
     static func make(deep: [NativeDayPoint], rem: [NativeDayPoint]) -> NativeSleepRestorativePlotModel {
         let totals = NativeWeek.sumSeries(deep, rem)
@@ -1377,6 +1390,14 @@ struct NativeSleepRestorativePlotModel: Equatable {
             guard let first = totals.first?.key, let last = totals.last?.key else { return nil }
             return NativeChartDay.rangeLabel(from: first, to: last)
         }()
+        let knownDeep = deep.filter { $0.value.isFinite }.map(\.value)
+        let knownRem = rem.filter { $0.value.isFinite }.map(\.value)
+        let avgSplit: Split? = {
+            let d = NativeScoreMath.mean(knownDeep)
+            let r = NativeScoreMath.mean(knownRem)
+            guard d != nil || r != nil else { return nil }
+            return Split(deep: d ?? 0, rem: r ?? 0)
+        }()
         return NativeSleepRestorativePlotModel(
             deep: deep,
             rem: rem,
@@ -1386,6 +1407,7 @@ struct NativeSleepRestorativePlotModel: Equatable {
             axisTicks: axisTicks,
             ceiling: max(axisTicks.last ?? 120, 1),
             average: NativeScoreMath.mean(known.map(\.value)),
+            averageSplit: avgSplit,
             rangeLabel: rangeLabel
         )
     }

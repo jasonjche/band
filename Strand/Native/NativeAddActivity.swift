@@ -76,6 +76,30 @@ enum NativeAddActivityLogic {
         }
         return "\(minutes) min"
     }
+
+    static func showsManualDistanceField(_ sport: String) -> Bool {
+        NativeLiveActivityLogic.showsDistancePace(sport)
+            || NativeLiveActivityLogic.usesPedometerDistance(sport)
+    }
+
+    static func formatEditableDistance(_ meters: Double?, imperial: Bool) -> String {
+        guard let meters, meters.isFinite, meters > 0 else { return "" }
+        let value = meters / (imperial ? 1609.344 : 1000.0)
+        return String(format: "%.2f", value)
+    }
+
+    /// Parse optional manual distance input. Returns `(valid: true, meters: nil)` when empty,
+    /// `(valid: true, meters: m)` for a valid positive distance, or `(valid: false, meters: nil)`
+    /// for unparseable / out-of-range text so typos disable Save rather than silently dropping input.
+    static func parseManualDistance(_ text: String, imperial: Bool) -> (valid: Bool, meters: Double?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        if trimmed.isEmpty { return (true, nil) }
+        guard let value = Double(trimmed), value.isFinite, value > 0 else { return (false, nil) }
+        let meters = value * (imperial ? 1609.344 : 1000.0)
+        guard meters <= 1_000_000 else { return (false, nil) }
+        return (true, meters)
+    }
 }
 
 enum NativeAddActivityRoute: Hashable {
@@ -91,13 +115,12 @@ struct NativeAddActivitySheet: View {
     @EnvironmentObject private var repo: Repository
     @EnvironmentObject private var intelligence: IntelligenceEngine
     @EnvironmentObject private var profile: ProfileStore
+    @EnvironmentObject private var workoutSession: NativeWorkoutSessionController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.nativeNavigationPath) private var homePath
 
     @State private var path = NavigationPath()
     @State private var workouts: [WorkoutRow] = []
-    @State private var liveSession: NativeActiveWorkoutState?
-    @State private var showingLive = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -141,35 +164,23 @@ struct NativeAddActivitySheet: View {
         #endif
         .task {
             workouts = await repo.workoutRows(days: 120)
-            if liveSession == nil {
-                liveSession = NativeActiveWorkoutState.load()
-            }
         }
-        .modifier(NativeLiveWorkoutPresentation(
-            session: liveSession,
-            isPresented: $showingLive,
-            onEnd: { result in
-                Task { await endLive(result) }
-            },
-            onDismiss: {
-                showingLive = false
-            }
-        ))
     }
 
     private var menu: some View {
         List {
-            if let live = liveSession {
+            if let live = workoutSession.session {
                 Section {
                     Button {
-                        showingLive = true
+                        dismiss()
+                        DispatchQueue.main.async { workoutSession.open() }
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "timer")
-                                .foregroundStyle(NativeChrome.strain)
+                            Image(systemName: live.isPaused ? "pause.circle.fill" : "timer")
+                                .foregroundStyle(live.isPaused ? StrandPalette.metricAmber : NativeChrome.strain)
                                 .frame(width: 28)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Activity in progress")
+                                Text(live.isPaused ? "Activity paused" : "Ongoing activity")
                                 Text(live.sport)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
@@ -180,7 +191,7 @@ struct NativeAddActivitySheet: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    .accessibilityLabel("Activity in progress, \(live.sport)")
+                    .accessibilityLabel("Ongoing activity, \(live.sport)")
                 }
             }
             Section {
@@ -204,62 +215,16 @@ struct NativeAddActivitySheet: View {
     }
 
     private func startLive(_ sport: String, trackRoute: Bool, strainTargetEnabled: Bool) {
-        let state = NativeActiveWorkoutState(
-            sport: sport,
-            startTs: Int(Date().timeIntervalSince1970),
-            trackRoute: trackRoute,
-            strainTargetEnabled: strainTargetEnabled
-        )
-        NativeActiveWorkoutState.persist(state)
-        liveSession = state
-        showingLive = true
-    }
-
-    @MainActor
-    private func endLive(_ result: NativeLiveWorkoutResult) async {
-        let session = liveSession
-        showingLive = false
-        liveSession = nil
-        NativeActiveWorkoutState.clear()
-        guard let session else {
-            dismiss()
-            return
+        dismiss()
+        // Start on the app-root controller after the Add sheet begins dismissing so the root
+        // shell presents the full-screen workout cover cleanly without nested modal fragility.
+        DispatchQueue.main.async {
+            workoutSession.start(
+                sport: sport,
+                trackRoute: trackRoute,
+                strainTargetEnabled: strainTargetEnabled
+            )
         }
-        if result.discarded || NativeActiveWorkoutState.shouldDiscard(elapsed: result.elapsed) {
-            dismiss()
-            return
-        }
-        let today = NativeDayLogic.logicalToday()
-        let restingHR = NativeStrain.restingHR(
-            day: repo.days.last { $0.day == today },
-            days: repo.days,
-            dayKey: today
-        )
-        let zoneRestingHR = HRZones.medianRestingHR(repo.days.compactMap(\.restingHr))
-        guard let row = NativeLiveActivityLogic.makeRow(
-            sport: session.sport,
-            startTs: session.startTs,
-            end: Date(),
-            elapsed: result.elapsed,
-            samples: result.samples,
-            maxHR: profile.effortHRmax ?? Double(profile.hrMax),
-            restingHR: restingHR,
-            profile: UserProfile(
-                weightKg: profile.weightKg,
-                heightCm: profile.heightCm,
-                age: Double(profile.age),
-                sex: profile.sex
-            ),
-            route: result.route,
-            zoneSet: profile.displayZoneSet(restingHR: zoneRestingHR)
-        ) else {
-            dismiss()
-            return
-        }
-        if let route = result.route {
-            RouteStore.store(route, startTs: row.startTs, sport: row.sport)
-        }
-        await persist(row, replacing: nil)
     }
 
     @MainActor
@@ -379,9 +344,11 @@ struct NativeAddPastActivityForm: View {
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var repo: Repository
+    @AppStorage(UnitPrefs.distanceSystemKey) private var distanceSystemRaw = UnitSystem.metric.rawValue
     @State private var sport: String
     @State private var start: Date
     @State private var end: Date
+    @State private var distanceText: String
     @State private var hrSamples: [NativeAddActivityChartLogic.Sample] = []
     @State private var storedWorkouts: [WorkoutRow]
     @State private var hrLoadedDay: Int?
@@ -405,6 +372,8 @@ struct NativeAddPastActivityForm: View {
         _end = State(initialValue: editing.map { Date(timeIntervalSince1970: TimeInterval($0.endTs)) }
                      ?? defaultEnd)
         _sport = State(initialValue: editing.map { WorkoutSource.editableSport($0.sport) } ?? "")
+        let isImperial = UserDefaults.standard.string(forKey: UnitPrefs.distanceSystemKey) != UnitSystem.metric.rawValue
+        _distanceText = State(initialValue: NativeAddActivityLogic.formatEditableDistance(editing?.distanceM, imperial: isImperial))
         _storedWorkouts = State(initialValue: workouts)
     }
 
@@ -467,6 +436,21 @@ struct NativeAddPastActivityForm: View {
                     Text(NativeAddActivityLogic.durationLabel(from: start, to: end))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
+                }
+                if NativeAddActivityLogic.showsManualDistanceField(sport) {
+                    HStack {
+                        Text("Distance")
+                        Spacer()
+                        TextField("Optional", text: $distanceText)
+                            #if os(iOS)
+                            .keyboardType(.decimalPad)
+                            #endif
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(maxWidth: 110)
+                        Text(isImperialDistance ? "mi" : "km")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             if onDelete != nil {
@@ -581,9 +565,21 @@ struct NativeAddPastActivityForm: View {
         end = clamped.end
     }
 
+    private var isImperialDistance: Bool {
+        distanceSystemRaw != UnitSystem.metric.rawValue
+    }
+
     private var builtRow: WorkoutRow? {
+        let distanceM: Double?
+        if NativeAddActivityLogic.showsManualDistanceField(sport) {
+            let parsed = NativeAddActivityLogic.parseManualDistance(distanceText, imperial: isImperialDistance)
+            guard parsed.valid else { return nil }
+            distanceM = parsed.meters
+        } else {
+            distanceM = editing?.distanceM
+        }
         guard let base = WorkoutSource.buildManualRowFromSpan(
-            start: start, end: end, sport: sport, avgHr: nil, energyKcal: nil
+            start: start, end: end, sport: sport, avgHr: nil, energyKcal: nil, distanceM: distanceM
         ) else { return nil }
         return WorkoutSource.preservingCaptured(base, from: editing)
     }
@@ -595,32 +591,4 @@ struct NativeAddPastActivityForm: View {
     }
 }
 
-/// Presents the live workout full-screen on iOS; a large sheet on macOS.
-private struct NativeLiveWorkoutPresentation: ViewModifier {
-    var session: NativeActiveWorkoutState?
-    @Binding var isPresented: Bool
-    var onEnd: (NativeLiveWorkoutResult) -> Void
-    var onDismiss: () -> Void
 
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        content.fullScreenCover(isPresented: $isPresented) {
-            if let session {
-                NativeActiveWorkoutView(
-                    session: session,
-                    onEnd: onEnd
-                )
-            }
-        }
-        #else
-        content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
-            if let session {
-                NativeActiveWorkoutView(
-                    session: session,
-                    onEnd: onEnd
-                )
-            }
-        }
-        #endif
-    }
-}

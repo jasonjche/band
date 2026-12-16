@@ -100,9 +100,29 @@ struct NativeActiveWorkoutState: Codable, Equatable, Identifiable {
 /// Snapshot-friendly live overview: strain ring, HR + zone bar, stats, pause/end.
 struct NativeActiveWorkoutScreen: View {
     var snapshot: NativeActiveWorkoutSnapshot
+    var clockAnchor: NativeWorkoutClockAnchor? = nil
+    var onMinimize: (() -> Void)? = nil
     var onPause: () -> Void
     var onEnd: () -> Void
+    @Binding var selectedTab: Int
     @Environment(\.nativeStyle) private var style
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(
+        snapshot: NativeActiveWorkoutSnapshot,
+        clockAnchor: NativeWorkoutClockAnchor? = nil,
+        selectedTab: Binding<Int> = .constant(0),
+        onMinimize: (() -> Void)? = nil,
+        onPause: @escaping () -> Void,
+        onEnd: @escaping () -> Void
+    ) {
+        self.snapshot = snapshot
+        self.clockAnchor = clockAnchor
+        self._selectedTab = selectedTab
+        self.onMinimize = onMinimize
+        self.onPause = onPause
+        self.onEnd = onEnd
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -110,7 +130,7 @@ struct NativeActiveWorkoutScreen: View {
             if snapshot.isRecovery && !snapshot.showsMap {
                 overview
             } else {
-                TabView {
+                TabView(selection: $selectedTab) {
                     overview
                         .tabItem { Text("Overview") }
                         .tag(0)
@@ -138,23 +158,41 @@ struct NativeActiveWorkoutScreen: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 10) {
+            if let onMinimize {
+                Button(action: onMinimize) {
+                    Image(systemName: "chevron.down")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Minimize activity")
+            }
             Text(snapshot.sport.uppercased())
                 .font(.caption.weight(.semibold))
                 .tracking(0.5)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             Spacer()
-            Text(snapshot.elapsed)
-                .font(NativePaint.number(22, style: style))
-                .monospacedDigit()
-                .accessibilityLabel("Elapsed time")
+            if let clockAnchor {
+                NativeWorkoutClockText(anchor: clockAnchor, fallbackText: snapshot.elapsed)
+                    .font(NativePaint.number(22, style: style))
+                    .accessibilityLabel("Elapsed time")
+            } else {
+                Text(snapshot.elapsed)
+                    .font(NativePaint.number(22, style: style))
+                    .monospacedDigit()
+                    .accessibilityLabel("Elapsed time")
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
     }
 
     private var overview: some View {
-        NativeActiveWorkoutOverview(snapshot: snapshot)
+        NativeActiveWorkoutOverview(snapshot: snapshot, clockAnchor: clockAnchor)
     }
 
     private var heartPage: some View {
@@ -166,7 +204,8 @@ struct NativeActiveWorkoutScreen: View {
         NativeActiveWorkoutMapPage(
             points: snapshot.route,
             distanceText: snapshot.distanceText,
-            paceText: snapshot.paceText
+            paceText: snapshot.paceText,
+            renderMap: selectedTab == 2 && scenePhase == .active
         )
         .padding(16)
     }
@@ -189,6 +228,7 @@ struct NativeActiveWorkoutScreen: View {
 
 struct NativeActiveWorkoutOverview: View {
     var snapshot: NativeActiveWorkoutSnapshot
+    var clockAnchor: NativeWorkoutClockAnchor? = nil
     @Environment(\.nativeStyle) private var style
 
     var body: some View {
@@ -238,9 +278,14 @@ struct NativeActiveWorkoutOverview: View {
 
     private var recoveryHero: some View {
         VStack(spacing: 4) {
-            Text(snapshot.elapsed)
-                .font(NativePaint.number(56, style: style))
-                .monospacedDigit()
+            if let clockAnchor {
+                NativeWorkoutClockText(anchor: clockAnchor, fallbackText: snapshot.elapsed)
+                    .font(NativePaint.number(56, style: style))
+            } else {
+                Text(snapshot.elapsed)
+                    .font(NativePaint.number(56, style: style))
+                    .monospacedDigit()
+            }
             Text("Duration")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -404,6 +449,9 @@ struct NativeActiveWorkoutMapPage: View {
     var points: [RouteMath.LatLng]
     var distanceText: String?
     var paceText: String?
+    /// True only when the Map tab is selected AND the app is foregrounded, so Metal MapKit never
+    /// renders in the background or while the wearer is on Overview / Heart Rate.
+    var renderMap: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -419,8 +467,11 @@ struct NativeActiveWorkoutMapPage: View {
                     }
                 }
             }
-            if points.count >= 2 {
-                NativeActivityRouteMap(points: points)
+            if !renderMap {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if points.count >= 2 {
+                NativeActivityRouteMap(points: points, isLive: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: NativeChrome.cardRadius, style: .continuous))
             } else {
@@ -431,318 +482,41 @@ struct NativeActiveWorkoutMapPage: View {
     }
 }
 
-/// Live workout: retains realtime HR while on screen, releases on disappear or background.
+/// Live workout screen backed by the app-root `NativeWorkoutSessionController`.
+///
+/// The elapsed clock ticks inside a tiny `NativeWorkoutClockText` leaf rather than wrapping the
+/// whole screen in a 1-second `TimelineView`, and the MapKit view mounts only while the Map tab
+/// is selected in the foreground. Minimizing keeps the workout, GPS, lightweight HR, and Lock
+/// Screen Live Activity running seamlessly.
 struct NativeActiveWorkoutView: View {
-    var session: NativeActiveWorkoutState
-    var onEnd: (NativeLiveWorkoutResult) -> Void
-
-    @EnvironmentObject private var profile: ProfileStore
-    @EnvironmentObject private var repo: Repository
-    @AppStorage(UnitPrefs.systemKey) private var unitSystemRaw = UnitSystem.metric.rawValue
-    @AppStorage(UnitPrefs.distanceSystemKey) private var distanceSystemRaw = ""
-
-    @State private var holdingHR = false
+    @EnvironmentObject private var workoutSession: NativeWorkoutSessionController
     @State private var confirmingEnd = false
-    @State private var bpm: Int?
-    @State private var modelHandle: AppModel?
-    @State private var samples: [HRSample] = []
-    @State private var effort100: Double?
-    @State private var avgHr: Int?
-    @State private var maxHr: Int?
-    @State private var kcal: Double?
-    @State private var lastMetricsTs = 0
-    @State private var lastPersistAt: Date?
-    @State private var pausedAtTs: Int?
-    @State private var pausedDuration: TimeInterval
-    @State private var targetFired = false
-    @State private var targetHaptic = 0
-    @State private var gpsDistance: Double = 0
-    @State private var gpsPace: Double?
-    @State private var gpsPoints: [RouteMath.LatLng] = []
-    @State private var gpsArmed = false
-
-    init(
-        session: NativeActiveWorkoutState,
-        onEnd: @escaping (NativeLiveWorkoutResult) -> Void
-    ) {
-        self.session = session
-        self.onEnd = onEnd
-        _pausedAtTs = State(initialValue: session.pausedAtTs)
-        _pausedDuration = State(initialValue: session.pausedDuration)
-        _samples = State(initialValue: session.samples)
-        _avgHr = State(initialValue: NativeLiveActivityLogic.averageHr(session.samples))
-        _maxHr = State(initialValue: NativeLiveActivityLogic.peakHr(session.samples))
-    }
-
-    private var sport: String { session.sport }
-    private var startedAt: Date { session.startedAt }
-    private var isPaused: Bool { pausedAtTs != nil }
-    private var isRecovery: Bool { !NativeLiveActivityLogic.showsStrain(sport) }
-    private var showsMap: Bool { session.trackRoute }
-    private var distanceSystem: UnitSystem {
-        UnitPrefs.resolveDistance(
-            system: UnitSystem(rawValue: unitSystemRaw) ?? .metric,
-            override: distanceSystemRaw
-        )
-    }
+    @State private var selectedTab = 0
 
     var body: some View {
         Group {
-            if isPaused {
-                workoutScreen(now: Date())
+            if let snap = workoutSession.makeSnapshot(includeRoute: selectedTab == 2),
+               let anchor = workoutSession.clockAnchor {
+                NativeActiveWorkoutScreen(
+                    snapshot: snap,
+                    clockAnchor: anchor,
+                    selectedTab: $selectedTab,
+                    onMinimize: { workoutSession.minimize() },
+                    onPause: { workoutSession.togglePause() },
+                    onEnd: { confirmingEnd = true }
+                )
             } else {
-                TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                    workoutScreen(now: context.date)
-                }
+                Color.clear
             }
         }
         .confirmationDialog("End activity?", isPresented: $confirmingEnd, titleVisibility: .visible) {
-            Button("Save") { finish(discard: false) }
-            Button("Discard", role: .destructive) { finish(discard: true) }
+            Button("Save") { Task { await workoutSession.finish(discard: false) } }
+            Button("Discard", role: .destructive) { Task { await workoutSession.finish(discard: true) } }
             Button("Resume", role: .cancel) {}
         }
         .nativeStyleBridge()
         .interactiveDismissDisabled()
-        .modifier(NativeTargetHaptic(trigger: targetHaptic))
-        .background {
-            WorkoutHRArm(holdingHR: $holdingHR, bpm: $bpm, modelHandle: $modelHandle)
-            if let model = modelHandle, gpsArmed {
-                WorkoutGPSPull(
-                    recorder: model.gpsRecorder,
-                    distanceM: $gpsDistance,
-                    paceSecPerKm: $gpsPace,
-                    points: $gpsPoints
-                )
-            }
-        }
-        .onChangeCompat(of: bpm) { value in
-            guard let value, !isPaused else { return }
-            if NativeLiveActivityLogic.recordSample(into: &samples, bpm: value, at: Date()) {
-                avgHr = NativeLiveActivityLogic.averageHr(samples)
-                maxHr = NativeLiveActivityLogic.peakHr(samples)
-            }
-        }
-        .onChangeCompat(of: modelHandle != nil) { ready in
-            if ready { armGPS() }
-        }
-        .onAppear {
-            armGPS()
-            refreshMetrics(now: Date(), force: true)
-        }
-        .onDisappear { releaseHR() }
-    }
-
-    private func snapshot(now: Date) -> NativeActiveWorkoutSnapshot {
-        let caloriesReady = profile.weightKg > 0 && profile.age > 0
-        return NativeActiveWorkoutSnapshot(
-            sport: sport,
-            elapsed: NativeActiveWorkoutState.elapsedClock(
-                from: startedAt, to: now, pausedAt: pausedAt, pausedDuration: pausedDuration
-            ),
-            strainText: NativeLiveActivityLogic.strainText(effort100),
-            strainBand: NativeLiveActivityLogic.strainBand(effort100).rawValue,
-            strainFraction: NativeLiveActivityLogic.strainFraction(effort100),
-            bpm: bpm,
-            zone: zone(for: bpm) ?? 0,
-            zoneSet: zoneSet,
-            avgHr: avgHr,
-            maxHr: maxHr,
-            caloriesText: kcal.map { "\(Int($0.rounded()))" } ?? "—",
-            caloriesHint: caloriesReady
-                ? nil
-                : "Add weight, birthdate and sex to your profile to estimate calories.",
-            distanceText: UnitFormatter.distanceFromMeters(gpsDistance, system: distanceSystem),
-            paceText: UnitFormatter.paceFromSecPerKm(gpsPace, system: distanceSystem),
-            isRecovery: isRecovery,
-            isPaused: isPaused,
-            targetFraction: session.strainTargetEnabled
-                ? strainTarget.map { NativeStrainTarget.ringFraction($0.range) }
-                : nil,
-            hrPoints: NativeHRSmoothing.smooth(NativeLiveActivityLogic.hrPoints(samples)),
-            route: gpsPoints,
-            showsMap: showsMap,
-            showsDistancePace: NativeLiveActivityLogic.showsDistancePace(sport) && showsMap
-        )
-    }
-
-    private var zoneSet: HRZoneSet {
-        profile.displayZoneSet(restingHR: restingHR)
-    }
-
-    private var restingHR: Double {
-        NativeStrain.restingHR(
-            day: repo.days.last { $0.day == NativeDayLogic.logicalToday() },
-            days: repo.days,
-            dayKey: NativeDayLogic.logicalToday()
-        )
-    }
-
-    private var pausedAt: Date? {
-        pausedAtTs.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-    }
-
-    private var strainTarget: BandStrainTarget.Result? {
-        guard session.strainTargetEnabled else { return nil }
-        let today = NativeDayLogic.logicalToday()
-        return NativeStrainTarget.resolve(
-            viewingKey: today,
-            todayKey: today,
-            days: repo.days,
-            sleeps: repo.sleeps,
-            workouts: [],
-            importedSleep: repo.importedSleep
-        )
-    }
-
-    private var userProfile: UserProfile {
-        UserProfile(
-            weightKg: profile.weightKg,
-            heightCm: profile.heightCm,
-            age: Double(profile.age),
-            sex: profile.sex
-        )
-    }
-
-    private func zone(for bpm: Int?) -> Int? {
-        guard let bpm else { return nil }
-        return zoneSet.zoneNumber(forBPM: Double(bpm))
-    }
-
-    private func refreshMetrics(now: Date, force: Bool) {
-        guard NativeLiveActivityLogic.shouldRefreshMetrics(lastTs: lastMetricsTs, now: now, force: force) else {
-            return
-        }
-        lastMetricsTs = Int(now.timeIntervalSince1970)
-        persistSession(force: false)
-        if !isRecovery {
-            effort100 = NativeLiveActivityLogic.strain(
-                samples: samples,
-                maxHR: profile.effortHRmax ?? Double(profile.hrMax),
-                restingHR: restingHR
-            )
-            if NativeLiveActivityLogic.shouldFireTarget(
-                enabled: session.strainTargetEnabled,
-                alreadyFired: targetFired,
-                strain21: NativeLiveActivityLogic.strain21(effort100),
-                range: strainTarget?.range
-            ) {
-                targetFired = true
-                targetHaptic += 1
-            }
-        }
-        kcal = NativeLiveActivityLogic.calories(
-            samples: samples,
-            profile: userProfile,
-            maxHR: profile.effortHRmax ?? Double(profile.hrMax),
-            restingHR: restingHR
-        )
-        pullGPS()
-    }
-
-    private func togglePause() {
-        if let paused = pausedAt {
-            pausedDuration += Date().timeIntervalSince(paused)
-            pausedAtTs = nil
-            modelHandle?.gpsRecorder.resume()
-        } else {
-            pausedAtTs = Int(Date().timeIntervalSince1970)
-            modelHandle?.gpsRecorder.pause()
-        }
-        persistSession(force: true)
-    }
-
-    private func persistSession(force: Bool) {
-        let now = Date()
-        guard ActiveWorkoutPersistence.PersistCadence.due(
-            lastPersistedAt: lastPersistAt, now: now, force: force) else { return }
-        lastPersistAt = now
-        var next = session
-        next.pausedAtTs = pausedAtTs
-        next.pausedDuration = pausedDuration
-        next.samples = samples
-        NativeActiveWorkoutState.persist(next)
-    }
-
-    @ViewBuilder
-    private func workoutScreen(now: Date) -> some View {
-        NativeActiveWorkoutScreen(
-            snapshot: snapshot(now: now),
-            onPause: togglePause,
-            onEnd: { confirmingEnd = true }
-        )
-        .onChangeCompat(of: Int(now.timeIntervalSince1970)) { _ in
-            pullGPS()
-            refreshMetrics(now: now, force: false)
-        }
-    }
-
-    private func finish(discard: Bool) {
-        let now = Date()
-        let elapsed = NativeLiveActivityLogic.elapsed(
-            start: startedAt, now: now, pausedAt: pausedAt, pausedDuration: pausedDuration
-        )
-        refreshMetrics(now: now, force: true)
-        var route: WorkoutRoute?
-        if gpsArmed {
-            modelHandle?.gpsRecorder.stop()
-            route = modelHandle?.gpsRecorder.capturedRoute()
-            gpsArmed = false
-        }
-        releaseHR()
-        if discard {
-            onEnd(NativeLiveWorkoutResult(
-                elapsed: 0, samples: [], avgHr: nil, maxHr: nil,
-                strain: nil, energyKcal: nil, route: nil, discarded: true
-            ))
-            return
-        }
-        onEnd(NativeLiveWorkoutResult(
-            elapsed: elapsed,
-            samples: samples,
-            avgHr: avgHr,
-            maxHr: maxHr,
-            strain: isRecovery ? nil : effort100,
-            energyKcal: kcal,
-            route: route,
-            discarded: false
-        ))
-    }
-
-    private func armGPS() {
-        guard session.trackRoute, !gpsArmed else { return }
-        guard let model = modelHandle else {
-            DispatchQueue.main.async {
-                guard modelHandle != nil else { return }
-                armGPS()
-            }
-            return
-        }
-        gpsArmed = true
-        let startMs = Int64(session.startTs) * 1000
-        if let banked = ActiveRouteStore.load() {
-            model.gpsRecorder.restore(
-                startMs: startMs,
-                pausedAtMs: pausedAtTs.map { Int64($0) * 1000 },
-                pausedDurationMs: Int64(pausedDuration * 1000)
-            )
-        } else {
-            model.gpsRecorder.start(startMs: startMs)
-            if isPaused { model.gpsRecorder.pause() }
-        }
-        pullGPS()
-    }
-
-    private func pullGPS() {
-        guard let recorder = modelHandle?.gpsRecorder else { return }
-        gpsDistance = recorder.distanceM
-        gpsPace = recorder.paceSecPerKm
-        gpsPoints = recorder.points
-    }
-
-    private func releaseHR() {
-        guard holdingHR else { return }
-        modelHandle?.stopRealtimeHR()
-        holdingHR = false
+        .modifier(NativeTargetHaptic(trigger: workoutSession.targetHapticCount))
     }
 }
 
@@ -754,65 +528,5 @@ private struct NativeTargetHaptic: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-private struct WorkoutGPSPull: View {
-    @ObservedObject var recorder: GpsWorkoutRecorder
-    @Binding var distanceM: Double
-    @Binding var paceSecPerKm: Double?
-    @Binding var points: [RouteMath.LatLng]
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onAppear { pull() }
-            .onChangeCompat(of: recorder.pointCount) { _ in pull() }
-            .onChangeCompat(of: recorder.distanceM) { _ in pull() }
-    }
-
-    private func pull() {
-        distanceM = recorder.distanceM
-        paceSecPerKm = recorder.paceSecPerKm
-        points = recorder.points
-    }
-}
-
-/// Holds AppModel so TimelineView does not rebuild on import/cycle/illness publishes.
-/// Forwards BPM and arms realtime HR while this screen is visible.
-private struct WorkoutHRArm: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.scenePhase) private var scenePhase
-    @Binding var holdingHR: Bool
-    @Binding var bpm: Int?
-    @Binding var modelHandle: AppModel?
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onAppear { modelHandle = model; arm() }
-            .onDisappear { release() }
-            .onChangeCompat(of: scenePhase) { phase in
-                if phase == .background {
-                    release()
-                } else if phase == .active {
-                    arm()
-                }
-            }
-            .onReceive(model.$bpm.removeDuplicates()) { bpm = $0 }
-    }
-
-    private func arm() {
-        guard !holdingHR else { return }
-        model.startRealtimeHR()
-        holdingHR = true
-    }
-
-    private func release() {
-        guard holdingHR else { return }
-        model.stopRealtimeHR()
-        holdingHR = false
     }
 }

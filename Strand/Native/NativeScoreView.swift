@@ -1604,12 +1604,11 @@ struct NativeClockHero: View {
     var body: some View {
         let parts = NativeScoreMath.clockParts(minutes)
         VStack(alignment: .leading, spacing: 2) {
-            if let caption, !caption.isEmpty {
-                Text(caption)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-            }
+            Text(caption ?? "Average")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+                .opacity(caption == nil || caption?.isEmpty == true ? 0 : 1)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 if parts.hours > 0 {
                     Text("\(parts.hours)")

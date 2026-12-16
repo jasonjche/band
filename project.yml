@@ -517,7 +517,7 @@ schemes:
       targets:
         NOOPiOS: all
     run:
-      config: Debug
+      config: Release
   # `xcodebuild -scheme NOOPWatch …` compile-verifies the watchOS app + its embedded complication
   # extension (M3). Name matches the app-build CI matrix entry the verify script adds.
   NOOPWatch:

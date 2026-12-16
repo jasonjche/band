@@ -36,6 +36,11 @@ struct StrandiOSApp: App {
     /// swiping the workout sheet away must not stop the clock, silence the strap or drop the
     /// double-tap handler. See `LiftSessionController`.
     @StateObject private var liftSession: LiftSessionController
+    /// The ongoing Native workout session (running, cycling, strength, etc.). Owned at the app root
+    /// so closing the screen, minimizing, or relaunching never logs the user out of their activity.
+    @StateObject private var workoutSession: NativeWorkoutSessionController
+    /// Lock Screen & Dynamic Island Live Activity for the ongoing Native workout.
+    @State private var workoutLiveActivity: WorkoutLiveActivityController
     @Environment(\.scenePhase) private var scenePhase
     /// Appearance preference (System/Light/Dark). Default follows the OS; the Settings picker writes it.
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
@@ -142,6 +147,38 @@ struct StrandiOSApp: App {
         if !AppBrand.isPersonalBuild {
             liftSession.resumeSaved()
         }
+        let workoutLiveActivity = WorkoutLiveActivityController(log: { [weak model] line in
+            model?.live.append(log: AppModel.stamped(line))
+        })
+        _workoutLiveActivity = State(initialValue: workoutLiveActivity)
+        let workoutSession = NativeWorkoutSessionController()
+        workoutSession.attach(
+            model: model,
+            onLiveActivityUpdate: { payload, force in
+                workoutLiveActivity.update(
+                    startTs: payload.startTs,
+                    state: WorkoutActivityAttributes.ContentState(
+                        sport: payload.sport,
+                        symbol: payload.symbol,
+                        isPaused: payload.isPaused,
+                        isRecovery: payload.isRecovery,
+                        timerStart: payload.timerStart,
+                        pausedElapsedText: payload.pausedElapsedText,
+                        bpm: payload.bpm,
+                        hrZone: payload.hrZone,
+                        strainText: payload.strainText,
+                        distanceText: payload.distanceText,
+                        paceText: payload.paceText
+                    ),
+                    force: force
+                )
+            },
+            onLiveActivityEnd: {
+                workoutLiveActivity.end()
+            }
+        )
+        workoutSession.rehydrate()
+        _workoutSession = StateObject(wrappedValue: workoutSession)
         // #1538: a strap offload completes while the app is BACKGROUNDED — it stays alive as a
         // bluetooth-central to receive it — and the re-score it triggers took nearly eight minutes on the
         // reporter's install, far longer than that wake survives. The pass is all-or-nothing, so being
@@ -251,6 +288,7 @@ struct StrandiOSApp: App {
                 .environmentObject(router)
                 .environmentObject(UpdateStore.shared)
                 .environmentObject(liftSession)
+                .environmentObject(workoutSession)
                 // v5 L3: the shared stress check-in nudge surface, so the Breathe screen's passive
                 // card observes the SAME instance the central detector (AppModel.evaluateStress) posts to.
                 .environment(\.stressNudgeCenter, model.stressNudgeCenter)
@@ -341,6 +379,8 @@ struct StrandiOSApp: App {
                 .onOpenURL { url in
                     if url.host == "import-health" {
                         model.handleHealthImportURL(url)
+                    } else if url.host == "active-workout" {
+                        workoutSession.openIfActive()
                     }
                 }
                 .alert("Import Apple Health data?", isPresented: healthImportAlertPresented) {
@@ -366,6 +406,7 @@ struct StrandiOSApp: App {
         // HealthKitBridge.sync guards on `auth == .authorized`, so the scenePhase trigger stays a
         // safe no-op until the user opts in.
         .onChange(of: scenePhase, initial: true) { _, phase in
+            workoutSession.scenePhaseChanged(phase)
             if phase == .active {
                 if !AppBrand.isPersonalBuild {
                     CoachBriefScheduler.activateIfEnabled { await model.coach.generateBrief() }
@@ -409,6 +450,7 @@ struct StrandiOSApp: App {
                                 authorized: health.auth == .authorized)
                         }
                     )
+                    model.evaluateDailyNotifications(appInForeground: true)
                     await WidgetSnapshot.publish(from: model)
                     // Push the wrist on the SAME refresh as the Home-screen widget so the watch, the
                     // widget and Today never disagree about which day they describe. Without this the

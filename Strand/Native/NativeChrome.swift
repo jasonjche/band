@@ -1379,7 +1379,7 @@ struct NativeStrainRecoveryChart: View {
         .chartLegend(.hidden)
         .chartXScale(domain: axisKeys)
         .chartYScale(domain: 0...1.05)
-        .chartPlotStyle { $0.clipped() }
+        .nativeClippedChartPlot(top: 20)
         .chartYAxis {
             AxisMarks(position: .leading, values: [0, 1.0 / 3, 2.0 / 3, 1]) { value in
                 AxisGridLine(stroke: NativeChrome.gridStroke)
@@ -2677,17 +2677,17 @@ struct NativeTimeSelect: ViewModifier {
     @Binding var selected: Date?
     var snap: (Date?) -> Date? = { $0 }
     var onChange: (Date?) -> Void
+    @State private var rawSelection: Date?
+
     func body(content: Content) -> some View {
         if #available(iOS 17.0, macOS 14.0, *) {
             content
-                .chartXSelection(value: Binding(
-                    get: { selected },
-                    set: { newValue in
-                        let snapped = snap(newValue)
-                        selected = snapped
-                        onChange(snapped)
-                    }
-                ))
+                .chartXSelection(value: $rawSelection)
+                .onChange(of: rawSelection) { _, newValue in
+                    let snapped = snap(newValue)
+                    if selected != snapped { selected = snapped }
+                    onChange(snapped)
+                }
         } else {
             content
         }

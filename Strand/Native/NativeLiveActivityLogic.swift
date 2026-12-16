@@ -20,6 +20,49 @@ enum NativeLiveActivityLogic {
         LiveActivityScoring.showsDistancePace(sport)
     }
 
+    /// Foot-based sports where iPhone's hardware motion coprocessor (`CMPedometer`) or strap steps
+    /// can measure distance & pace even when GPS ("Track Route") is turned off or indoors.
+    static func usesPedometerDistance(_ sport: String) -> Bool {
+        switch WorkoutSource.sportKey(sport) {
+        case "running", "walking", "hiking",
+             "treadmillrun", "treadmillwalk", "trailrunning",
+             "trackandfield", "nordicwalking", "rucking", "snowshoeing":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Estimate distance (meters) from a strap/workout step count and the wearer's profile height
+    /// and sex when neither GPS nor iPhone pedometer distance is available (e.g., treadmill run
+    /// with the phone resting on the console).
+    static func estimatedDistanceMeters(
+        steps: Int?,
+        sport: String,
+        heightCm: Double,
+        sex: String
+    ) -> Double? {
+        guard usesPedometerDistance(sport), let steps, steps >= 20 else { return nil }
+        let clampedHeightCm = (100.0...240.0).contains(heightCm) ? heightCm : 172.0
+        let heightM = clampedHeightCm / 100.0
+        let isFemale = sex.lowercased() == "female"
+        let key = WorkoutSource.sportKey(sport)
+        let isRunning = key == "running" || key == "treadmillrun" || key == "trailrunning" || key == "trackandfield"
+        let stepLengthM: Double
+        if isRunning {
+            stepLengthM = min(max(heightM * (isFemale ? 0.52 : 0.56), 0.65), 1.45)
+        } else {
+            stepLengthM = min(max(heightM * (isFemale ? 0.413 : 0.415), 0.45), 1.05)
+        }
+        let meters = Double(steps) * stepLengthM
+        return meters.isFinite && meters > 0 ? meters : nil
+    }
+
+    /// Whether the live workout UI & Lock Screen should display Distance and Pace.
+    static func showsLiveDistancePace(sport: String, trackRoute: Bool) -> Bool {
+        trackRoute ? showsDistancePace(sport) : usesPedometerDistance(sport)
+    }
+
     static func defaultTrackRoute(_ sport: String) -> Bool {
         showsTrackRoute(sport)
     }
@@ -128,7 +171,8 @@ enum NativeLiveActivityLogic {
         restingHR: Double,
         profile: UserProfile,
         route: WorkoutRoute?,
-        zoneSet: HRZoneSet? = nil
+        zoneSet: HRZoneSet? = nil,
+        fallbackDistanceM: Double? = nil
     ) -> WorkoutRow? {
         guard !NativeActiveWorkoutState.shouldDiscard(elapsed: elapsed) else { return nil }
         let endTs = Int(end.timeIntervalSince1970)
@@ -140,6 +184,8 @@ enum NativeLiveActivityLogic {
         let kcal = calories(samples: samples, profile: profile, maxHR: maxHR, restingHR: restingHR)
         let resolvedZones = zoneSet ?? maxHR.map { HRZones.zones(maxHR: $0, restingHR: restingHR) }
         let zonesJSON = recovery ? nil : resolvedZones.flatMap { WorkoutZones.encode(from: samples, zoneSet: $0) }
+        let resolvedDistanceM: Double? = route?.distanceM
+            ?? fallbackDistanceM.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         return WorkoutRow(
             startTs: startTs,
             endTs: endTs,
@@ -150,7 +196,7 @@ enum NativeLiveActivityLogic {
             avgHr: averageHr(samples),
             maxHr: peakHr(samples),
             strain: recovery ? nil : scored,
-            distanceM: route?.distanceM,
+            distanceM: resolvedDistanceM,
             zonesJSON: zonesJSON,
             notes: nil,
             steps: nil

@@ -259,33 +259,42 @@ struct NativeSleepConsistencyChart: View {
         let yDomain = plotWindow.domain
         let chart = Chart {
             ForEach(keys, id: \.self) { key in
-                BarMark(
-                    x: .value("Day", key),
-                    yStart: .value("Slot", yDomain.lowerBound),
-                    yEnd: .value("Slot top", yDomain.lowerBound)
-                )
-                .foregroundStyle(Color.clear)
-                .accessibilityHidden(true)
-            }
-            ForEach(nights) { night in
-                let pair = NativeSleepClock.alignedOvernight(bed: night.bedFromEvening, wake: night.wakeFromEvening)
-                let bedY = NativeSleepClock.plotY(pair.bed)
-                let wakeY = NativeSleepClock.plotY(pair.wake)
-                if max(bedY, wakeY) >= yDomain.lowerBound, min(bedY, wakeY) <= yDomain.upperBound {
+                if let night = nights.first(where: { $0.key == key }) {
+                    let pair = NativeSleepClock.alignedOvernight(bed: night.bedFromEvening, wake: night.wakeFromEvening)
+                    let bedY = NativeSleepClock.plotY(pair.bed)
+                    let wakeY = NativeSleepClock.plotY(pair.wake)
+                    if max(bedY, wakeY) >= yDomain.lowerBound, min(bedY, wakeY) <= yDomain.upperBound {
+                        BarMark(
+                            x: .value("Day", night.key),
+                            yStart: .value("Wake", wakeY),
+                            yEnd: .value("Bed", bedY),
+                            width: 14
+                        )
+                        .foregroundStyle(night.key == litKey ? tint : Color.secondary.opacity(0.45))
+                        .opacity(NativeChartScrubMath.barOpacity(
+                            isSelected: night.key == selected,
+                            hasSelection: selected != nil && nights.contains(where: { $0.key == selected })
+                        ))
+                        .cornerRadius(7)
+                        .accessibilityLabel(NativeChartDay.longLabel(night.key))
+                        .accessibilityValue("\(NativeSleepClock.clock(night.bedtime)) to \(NativeSleepClock.clock(night.wake))")
+                    } else {
+                        BarMark(
+                            x: .value("Day", key),
+                            yStart: .value("Slot", yDomain.lowerBound),
+                            yEnd: .value("Slot top", yDomain.lowerBound)
+                        )
+                        .foregroundStyle(Color.clear)
+                        .accessibilityHidden(true)
+                    }
+                } else {
                     BarMark(
-                        x: .value("Day", night.key),
-                        yStart: .value("Wake", wakeY),
-                        yEnd: .value("Bed", bedY),
-                        width: 14
+                        x: .value("Day", key),
+                        yStart: .value("Slot", yDomain.lowerBound),
+                        yEnd: .value("Slot top", yDomain.lowerBound)
                     )
-                    .foregroundStyle(night.key == litKey ? tint : Color.secondary.opacity(0.45))
-                    .opacity(NativeChartScrubMath.barOpacity(
-                        isSelected: night.key == selected,
-                        hasSelection: selected != nil && nights.contains(where: { $0.key == selected })
-                    ))
-                    .clipShape(Capsule())
-                    .accessibilityLabel(NativeChartDay.longLabel(night.key))
-                    .accessibilityValue("\(NativeSleepClock.clock(night.bedtime)) to \(NativeSleepClock.clock(night.wake))")
+                    .foregroundStyle(Color.clear)
+                    .accessibilityHidden(true)
                 }
             }
             if let avgBed {
@@ -803,17 +812,20 @@ private struct NativeSleepDualLineHost: View, Equatable {
 private struct NativeSleepDaySelect: ViewModifier {
     var selected: Binding<String?>?
     var keys: [String] = []
+    @State private var rawSelection: String?
 
     func body(content: Content) -> some View {
         if #available(iOS 17.0, macOS 14.0, *), let selected {
-            content.chartXSelection(value: Binding(
-                get: { selected.wrappedValue },
-                set: { new in
-                    selected.wrappedValue = keys.isEmpty
+            content
+                .chartXSelection(value: $rawSelection)
+                .onChange(of: rawSelection) { _, new in
+                    let snapped = keys.isEmpty
                         ? new
                         : NativeChartScrubMath.snapKey(new, in: keys)
+                    if selected.wrappedValue != snapped {
+                        selected.wrappedValue = snapped
+                    }
                 }
-            ))
         } else {
             content
         }
@@ -873,15 +885,9 @@ private struct NativeSleepTimeInBedWeekHost: View, Equatable {
     var highlightKey: String?
     var onOpen: (() -> Void)?
     @Environment(\.nativeStyle) private var style
-    @State private var selectedKey: String?
 
     static func == (lhs: NativeSleepTimeInBedWeekHost, rhs: NativeSleepTimeInBedWeekHost) -> Bool {
         lhs.model == rhs.model && lhs.highlightKey == rhs.highlightKey
-    }
-
-    private var points: [NativeDayPoint] { model.points }
-    private var known: [NativeDayPoint] {
-        points.filter { $0.value.isFinite || ($0.low != nil && $0.high != nil) }
     }
 
     var body: some View {
@@ -904,6 +910,24 @@ private struct NativeSleepTimeInBedWeekHost: View, Equatable {
                     chevron: false
                 )
             }
+            NativeSleepTimeInBedWeekBody(model: model, highlightKey: highlightKey)
+        }
+    }
+}
+
+private struct NativeSleepTimeInBedWeekBody: View {
+    var model: NativeSleepTimeInBedPlotModel
+    var highlightKey: String?
+    @Environment(\.nativeStyle) private var style
+    @State private var selectedKey: String?
+
+    private var points: [NativeDayPoint] { model.points }
+    private var known: [NativeDayPoint] {
+        points.filter { $0.value.isFinite || ($0.low != nil && $0.high != nil) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
             hero
             plot.frame(height: 200)
         }
@@ -923,7 +947,7 @@ private struct NativeSleepTimeInBedWeekHost: View, Equatable {
             NativeClockHero(
                 caption: NativeChartDay.longLabel(selectedKey),
                 minutes: point.value,
-                date: bedWakeLabel(point)
+                date: bedWakeLabel(point) ?? " "
             )
         } else if let average = model.average {
             NativeClockHero(caption: "Average", minutes: average, date: model.rangeLabel)
@@ -940,15 +964,9 @@ private struct NativeSleepTimeInBedWeekHost: View, Equatable {
 
     private var plot: some View {
         let yDomain = plotWindow.domain
+        let hasSelection = selectedKey != nil && known.contains(where: { $0.key == selectedKey })
         return Chart {
             ForEach(points) { point in
-                BarMark(
-                    x: .value("Day", point.key),
-                    yStart: .value("Slot", yDomain.lowerBound),
-                    yEnd: .value("Slot top", yDomain.lowerBound)
-                )
-                .foregroundStyle(Color.clear)
-                .accessibilityHidden(true)
                 if let low = point.low, let high = point.high, low.isFinite, high.isFinite {
                     let pair = NativeSleepClock.alignedOvernight(bed: low, wake: high)
                     let bedY = NativeSleepClock.plotY(pair.bed)
@@ -967,12 +985,28 @@ private struct NativeSleepTimeInBedWeekHost: View, Equatable {
                         )
                         .opacity(NativeChartScrubMath.barOpacity(
                             isSelected: point.key == selectedKey,
-                            hasSelection: selectedKey != nil && known.contains(where: { $0.key == selectedKey })
+                            hasSelection: hasSelection
                         ))
-                        .clipShape(Capsule())
+                        .cornerRadius(7)
                         .accessibilityLabel(NativeChartDay.longLabel(point.key))
                         .accessibilityValue(NativeScoreMath.duration(point.value))
+                    } else {
+                        BarMark(
+                            x: .value("Day", point.key),
+                            yStart: .value("Slot", yDomain.lowerBound),
+                            yEnd: .value("Slot top", yDomain.lowerBound)
+                        )
+                        .foregroundStyle(Color.clear)
+                        .accessibilityHidden(true)
                     }
+                } else {
+                    BarMark(
+                        x: .value("Day", point.key),
+                        yStart: .value("Slot", yDomain.lowerBound),
+                        yEnd: .value("Slot top", yDomain.lowerBound)
+                    )
+                    .foregroundStyle(Color.clear)
+                    .accessibilityHidden(true)
                 }
             }
         }
@@ -1061,17 +1095,6 @@ private struct NativeSleepRestorativeWeekHost: View, Equatable {
                     chevron: false
                 )
             }
-            HStack(spacing: 10) {
-                Spacer(minLength: 0)
-                NativeSleepSeriesKey(
-                    color: NativePaint.sleepStage(named: "Deep", style: style),
-                    name: "Deep Sleep"
-                )
-                NativeSleepSeriesKey(
-                    color: NativePaint.sleepStage(named: "REM", style: style),
-                    name: "REM Sleep"
-                )
-            }
             NativeSleepRestorativeChart(
                 deep: deep,
                 rem: rem,
@@ -1116,9 +1139,15 @@ struct NativeSleepRestorativeChart: View {
         return NativeChartScrubMath.finitePoint(key: selectedKey, in: totals)
     }
 
+    private var activeSplit: NativeSleepRestorativePlotModel.Split? {
+        if let selectedPoint { return resolved.split(for: selectedPoint.key) }
+        return resolved.averageSplit
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             hero
+            splitRow
             chart.frame(height: plotHeight)
         }
         .onAppear {
@@ -1138,6 +1167,47 @@ struct NativeSleepRestorativeChart: View {
             )
         } else {
             NativeHeroValue(caption: "Average", value: "No data")
+        }
+    }
+
+    private var splitRow: some View {
+        let deepTint = NativePaint.sleepStage(named: "Deep", style: style)
+        let remTint = NativePaint.sleepStage(named: "REM", style: style)
+        let split = activeSplit
+        return HStack(spacing: 14) {
+            stageSplitItem(
+                color: deepTint,
+                name: "Deep Sleep",
+                minutes: split?.deep,
+                emphasize: selectedPoint != nil
+            )
+            stageSplitItem(
+                color: remTint,
+                name: "REM Sleep",
+                minutes: split?.rem,
+                emphasize: selectedPoint != nil
+            )
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func stageSplitItem(color: Color, name: String, minutes: Double?, emphasize: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(name)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if let minutes {
+                Text(NativeScoreMath.duration(minutes))
+                    .font(.caption2.weight(emphasize ? .semibold : .medium))
+                    .foregroundStyle(emphasize ? Color.primary : Color.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
         }
     }
 

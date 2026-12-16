@@ -24,6 +24,8 @@ struct RootTabView: View {
     /// cycleTrackingSeq would re-diff every tab root. Refresh still runs from the sink.
     @State private var repoHandle: Repository?
     @State private var liftPresented = false
+    @State private var workoutPresented = false
+    @State private var workoutHandle: NativeWorkoutSessionController?
     /// Cross-screen navigation requests (e.g. Live → "Manage devices"). Devices isn't a tab — it lives
     /// behind the More list — so a request presents it as a sheet, matching the quick-action screens.
     @EnvironmentObject private var router: NavRouter
@@ -206,10 +208,14 @@ struct RootTabView: View {
             case .insightsHub, .labBook, .fusedRecord, .rhythm, .coach:
                 router.requestedDestination = nil
             case .activeWorkout:
-                // The Today active-workout indicator opens Live through the quick-action Live sheet; once
-                // it's up, LiveView consumes the one-shot `presentActiveWorkout` flag and presents the
-                // in-exercise screen. Calm sheet easing, matching the other quick-action presents.
-                withAnimation(Self.sheetEase) { quickAction = .live }
+                if let workoutHandle, workoutHandle.isActive {
+                    workoutHandle.open()
+                } else {
+                    // The Today active-workout indicator opens Live through the quick-action Live sheet; once
+                    // it's up, LiveView consumes the one-shot `presentActiveWorkout` flag and presents the
+                    // in-exercise screen. Calm sheet easing, matching the other quick-action presents.
+                    withAnimation(Self.sheetEase) { quickAction = .live }
+                }
                 router.requestedDestination = nil
             case .liveSession:
                 // Live Sessions is presented from Today's own Start entry (a cover, not a routed sheet),
@@ -247,12 +253,21 @@ struct RootTabView: View {
         .environment(\.nativeContinuityNamespace, chromeNamespace)
         .environment(\.nativeContinuityActiveID, $chromeContinuityID)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            RootTabLiftBar()
+            VStack(spacing: 8) {
+                RootTabWorkoutBar()
+                RootTabLiftBar()
+            }
         }
-        .background { RootTabLiftPresentSink(isPresented: $liftPresented) }
+        .background {
+            RootTabLiftPresentSink(isPresented: $liftPresented)
+            RootTabWorkoutPresentSink(isPresented: $workoutPresented, handle: $workoutHandle)
+        }
         .sheet(isPresented: $liftPresented) {
             LiftSessionView { }
                 .nativeZoomDestination(fallback: .liftSession)
+        }
+        .fullScreenCover(isPresented: $workoutPresented) {
+            NativeActiveWorkoutView()
         }
     }
 
@@ -637,6 +652,47 @@ private struct QuickActionSheet: View {
             .navigationTitle("Quick actions")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+}
+
+/// Holds `NativeWorkoutSessionController` in its own leaf so the tab roots never re-diff on
+/// HR or GPS publishes. Shows the floating Ongoing Activity pill above the tab bar across all tabs
+/// whenever a workout is running and minimized.
+private struct RootTabWorkoutBar: View {
+    @EnvironmentObject private var workoutSession: NativeWorkoutSessionController
+
+    var body: some View {
+        Group {
+            if workoutSession.isActive && !workoutSession.isPresented {
+                NativeOngoingWorkoutBar()
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, NoopMetrics.tabBarClearance)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: workoutSession.isActive && !workoutSession.isPresented)
+    }
+}
+
+private struct RootTabWorkoutPresentSink: View {
+    @EnvironmentObject private var workoutSession: NativeWorkoutSessionController
+    @Binding var isPresented: Bool
+    @Binding var handle: NativeWorkoutSessionController?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onAppear {
+                handle = workoutSession
+                isPresented = workoutSession.isPresented
+            }
+            .onReceive(workoutSession.$isPresented) { isPresented = $0 }
+            .onChange(of: isPresented) { _, new in
+                if workoutSession.isPresented != new {
+                    workoutSession.isPresented = new
+                }
+            }
     }
 }
 

@@ -796,6 +796,10 @@ public final class BLEManager: NSObject, ObservableObject {
     /// True while a Live/Health screen is on-screen and wants the realtime stream. One of the two
     /// inputs to `wantsRealtime`. Driven by `startRealtime()` / `stopRealtime()`.
     private var screenWantsRealtime = false
+    /// True while a live manual workout is running (even when backgrounded or minimized). Keeps
+    /// lightweight `0x2A37` + `TOGGLE_REALTIME_HR` active without arming the battery-heavy
+    /// `sendR10R11Realtime` raw burst.
+    private var workoutWantsLightweightHR = false
     /// True while the "Continuous HRV capture" preference wants the realtime stream held open even with
     /// no Live screen visible, so the strap banks dense beat-to-beat R-R 24/7 (better overnight
     /// HRV/recovery/sleep). The second input to `wantsRealtime`. Default off; set by
@@ -2013,7 +2017,7 @@ public final class BLEManager: NSObject, ObservableObject {
     /// foreground/background, and when a live surface appears or leaves.
     private func standardHRNotifyWanted() -> Bool {
         LiveHRDemand.shouldSubscribe(
-            demandCount: screenWantsRealtime ? 1 : 0,
+            demandCount: (screenWantsRealtime || workoutWantsLightweightHR) ? 1 : 0,
             continuousHRV: continuousCaptureWantsNow(),
             policyEnabled: BandPowerPolicy.enabled(),
             holdForHandshake: !(connectHandshakeDone || didBond))
@@ -3387,6 +3391,16 @@ public final class BLEManager: NSObject, ObservableObject {
         reconcileStandardHRNotify(reason: "continuous HRV")
     }
 
+    /// Hold lightweight live HR (`0x2A37` + `TOGGLE_REALTIME_HR`, WITHOUT the heavy `sendR10R11Realtime`
+    /// burst) while an active workout is running in the background or minimized so HR samples and the
+    /// Lock Screen Live Activity stay live at minimal radio cost.
+    public func setWorkoutLightweightHR(_ active: Bool) {
+        guard workoutWantsLightweightHR != active else { return }
+        workoutWantsLightweightHR = active
+        reconcileRealtime()
+        reconcileStandardHRNotify(reason: active ? "active workout" : "workout idle")
+    }
+
     /// #477 (Settings): battery-% at/below which the offload cadence stretches while discharging (0 = off).
     /// Applies on the next re-arm; a live sync in flight is never interrupted.
     public func setLowBatteryOffloadThrottle(_ thresholdPct: Int) {
@@ -3488,7 +3502,7 @@ public final class BLEManager: NSObject, ObservableObject {
     /// framing); otherwise the want is remembered and the post-bond branch arms it. Mirrors the Android
     /// `reconcileRealtime`.
     private func reconcileRealtime() {
-        let want = screenWantsRealtime || continuousCaptureWantsNow()
+        let want = screenWantsRealtime || workoutWantsLightweightHR || continuousCaptureWantsNow()
         wantsRealtime = want   // keep-alive + post-bond arm-on-connect read this derived value
         guard want != realtimeArmed else { return }                      // no edge — nothing to send
         guard selectedModel.deviceFamily == .whoop4 || state.bonded else { return }   // can't reach the strap yet
@@ -5011,8 +5025,8 @@ public final class BLEManager: NSObject, ObservableObject {
         // the false→true edge. Ticks with no transition cost one predicate evaluation. This runs BEFORE
         // the WHOOP4-only guard below so a 5/MG stream also disarms/re-arms on the window edges (send()
         // routes the 5/MG toggle and drops the WHOOP4-framed R10/R11 stop for it).
-        let captureWantNow = screenWantsRealtime || continuousCaptureWantsNow()
-        if wantsRealtime != captureWantNow, keepRealtimeForData, !screenWantsRealtime {
+        let captureWantNow = screenWantsRealtime || workoutWantsLightweightHR || continuousCaptureWantsNow()
+        if wantsRealtime != captureWantNow, keepRealtimeForData, !screenWantsRealtime, !workoutWantsLightweightHR {
             if captureWantNow {
                 log("Continuous HRV: overnight window opened; arming the realtime stream (#927)")
             } else {
@@ -5029,7 +5043,9 @@ public final class BLEManager: NSObject, ObservableObject {
         // would just re-trigger the drop the keep-alive is meant to prevent. 0x2A37 keeps the HR flowing.
         if wantsRealtime && !standardHRFallback {
             realtimeArmed = true   // keep reconcileRealtime()'s edge tracking in sync with the re-arm
-            send(.sendR10R11Realtime, payload: [0x01])
+            if screenWantsRealtime {
+                send(.sendR10R11Realtime, payload: [0x01])
+            }
             send(.toggleRealtimeHR, payload: [0x01])
         }   // re-arm so it can't lapse
         keepAliveTick += 1
@@ -6644,6 +6660,10 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         // length offset + constant), producing corrupt/empty data for the whole unattended session until
         // the user manually taps connect.
         selectedModel = .persisted
+        // #2887: match connectCore — restored WHOOP 5.0/MG sessions otherwise fall back to WHOOP 4.0's
+        // 108h rated life instead of 288h, causing battery day estimates to drop by >2x after restore.
+        state.batteryRatedHours = selectedModel.deviceFamily == .whoop5
+            ? BatteryEstimator.ratedLifeHoursWhoop5 : BatteryEstimator.ratedLifeHoursWhoop4
         reassembler = Reassembler(family: selectedModel.deviceFamily)
         router.family = selectedModel.deviceFamily
         router.deviceId = deviceId   // #1706: attribute this connection's alarm readback
@@ -7084,7 +7104,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
             // #927: RE-DERIVE the want at arm time, never the precomputed `wantsRealtime`: that value can
             // be up to a keep-alive tick (30 s) stale, and a reconnect just OUTSIDE the overnight window
             // would re-arm the flood from it and stay armed until the next tick.
-            let realtimeWantNow = screenWantsRealtime || continuousCaptureWantsNow()
+            let realtimeWantNow = screenWantsRealtime || workoutWantsLightweightHR || continuousCaptureWantsNow()
             wantsRealtime = realtimeWantNow
             if realtimeWantNow && !whoop5RealtimeArmed {
                 whoop5RealtimeArmed = true
@@ -7216,7 +7236,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
         // #927: RE-DERIVE the want at arm time (same reasoning as the 5/MG branch above): a reconnect
         // outside the overnight window must not arm the flood from a stale precomputed `wantsRealtime`
         // (up to a keep-alive tick stale); the keep-alive would then hold it armed for another 30 s.
-        let realtimeWantNow = screenWantsRealtime || continuousCaptureWantsNow()
+        let realtimeWantNow = screenWantsRealtime || workoutWantsLightweightHR || continuousCaptureWantsNow()
         wantsRealtime = realtimeWantNow
         if realtimeWantNow {
             if standardHRFallback {
@@ -7230,7 +7250,9 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
             } else {
                 log("Realtime HR: arming after bond")
                 realtimeArmed = true   // keep reconcileRealtime()'s edge tracking in sync with the arm
-                send(.sendR10R11Realtime, payload: [0x01])
+                if screenWantsRealtime {
+                    send(.sendR10R11Realtime, payload: [0x01])
+                }
                 send(.toggleRealtimeHR, payload: [0x01])
                 realtimeArmedAt = Date()   // start the arm→drop stopwatch for the marginal-radio detector
             }

@@ -312,7 +312,8 @@ final class Collector {
             detailed: hostReceivedDetail()) {
             log?(line)
         }
-        if stdHR.count + stdRR.count + stdContact.count >= 30 {
+        let flushThreshold = RescoreBackgroundScheduler.isBackgrounded ? 300 : 30
+        if stdHR.count + stdRR.count + stdContact.count >= flushThreshold {
             Task { @MainActor in await self.flushStandardHR(reason: .cadence) }
         }
     }

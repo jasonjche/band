@@ -424,6 +424,20 @@ final class NativeChartPerfModelTests: XCTestCase {
         XCTAssertEqual(model.ceiling, max(ticks.last ?? 120, 1), accuracy: 1e-9)
         XCTAssertEqual(model.slices.filter { $0.series == "REM" }.map(\.value), rem.map(\.value))
         XCTAssertEqual(NativeSleepRestorativePlotModel.stackOrder(), ["REM", "Deep"])
+        XCTAssertEqual(model.split(for: "2026-11-10"), NativeSleepRestorativePlotModel.Split(deep: 70, rem: 81))
+        XCTAssertNil(model.split(for: "2026-11-20"))
+        XCTAssertEqual(model.averageSplit?.deep ?? 0, 70, accuracy: 1e-9)
+        XCTAssertEqual(model.averageSplit?.rem ?? 0, 83, accuracy: 1e-9)
+    }
+
+    func testChartPlotClipShapeExtendsTopHeadroomOnly() {
+        let shape = NativeChartPlotClipShape(topHeadroom: 20)
+        let rect = CGRect(x: 10, y: 30, width: 200, height: 150)
+        let bounds = shape.path(in: rect).boundingRect
+        XCTAssertEqual(bounds.minX, rect.minX, accuracy: 1e-6)
+        XCTAssertEqual(bounds.maxX, rect.maxX, accuracy: 1e-6)
+        XCTAssertEqual(bounds.maxY, rect.maxY, accuracy: 1e-6)
+        XCTAssertEqual(bounds.minY, rect.minY - 20, accuracy: 1e-6)
     }
 
     // MARK: - Old algorithms (pre-move)

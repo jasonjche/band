@@ -124,15 +124,35 @@ struct NativeScopeChart: View {
     }
 }
 
+struct NativeChartPlotClipShape: Shape {
+    var topHeadroom: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let extra = max(topHeadroom, 0)
+        return Path(CGRect(
+            x: rect.minX,
+            y: rect.minY - extra,
+            width: rect.width,
+            height: rect.height + extra
+        ))
+    }
+}
+
 extension View {
-    /// Clip marks to the plot. Swift Charts already lays axis labels outside the plot.
+    /// Clip marks to the plot while leaving `top` headroom unclipped so bar-top value labels
+    /// render into the top padding without getting sliced at the upper gridline.
     ///
     /// Do not pad inside `chartPlotStyle`: padding there moves the marks and gridlines but not the
     /// axis labels, so the labels drift off their gridlines and the x labels land inside the plot.
-    /// Extra room above the plot (the stress chart's icon lane) goes on the chart view instead.
     func nativeClippedChartPlot(top: CGFloat = 0) -> some View {
-        chartPlotStyle { plot in plot.clipped() }
-            .padding(.top, top)
+        chartPlotStyle { plot in
+            if top > 0 {
+                plot.clipShape(NativeChartPlotClipShape(topHeadroom: top))
+            } else {
+                plot.clipped()
+            }
+        }
+        .padding(.top, top)
     }
 }
 

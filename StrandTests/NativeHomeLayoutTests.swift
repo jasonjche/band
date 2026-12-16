@@ -470,6 +470,35 @@ final class NativeHomeLayoutTests: XCTestCase {
         XCTAssertEqual(timeline.hours[0].time.timeIntervalSince1970, TimeInterval(t0), accuracy: 0.01)
     }
 
+    func testStressTimelineKeepsLineThroughWorkoutAndRecovery() {
+        let t0 = 1_700_000_000
+        let overnight = BandStress.Baselines(wakeRestingHR: 57, sleepRestingHR: 57, rmssd: nil)
+        let workoutStart = Date(timeIntervalSince1970: TimeInterval(t0 + 10 * 60))
+        let workoutEnd = Date(timeIntervalSince1970: TimeInterval(t0 + 30 * 60))
+        var buckets: [HRBucket] = []
+        var activity: Set<Int> = []
+        for i in 0..<50 {
+            let ts = t0 + i * 60
+            let inWorkout = (10..<30).contains(i)
+            let inRecovery = (30..<40).contains(i)
+            let bpm: Double = inWorkout ? 155 : (inRecovery ? 105 : 70)
+            buckets.append(HRBucket(ts: ts, bpm: bpm, minBpm: bpm, maxBpm: bpm))
+            if inWorkout { activity.insert(ts) }
+        }
+        let timeline = NativeHomeCharts.stressTimeline(
+            buckets: buckets,
+            baselines: overnight,
+            workouts: [(start: workoutStart, end: workoutEnd)],
+            activityBuckets: activity,
+            recovery: [(start: t0 + 30 * 60, end: t0 + 40 * 60)]
+        )
+        // WHOOP-style: workout and post-workout recovery stay on the curve (no gap) and score High.
+        XCTAssertEqual(timeline.hours.count, 50)
+        XCTAssertGreaterThanOrEqual(timeline.hours[20].value, BandStress.highBandFloor)
+        XCTAssertTrue(timeline.exclusions.contains { $0.kind == .workout })
+        XCTAssertTrue(timeline.exclusions.contains { $0.kind == .recovery })
+    }
+
     func testStressMonitorMergesActivitiesAndDownsamplesDraw() {
         let t0 = Date(timeIntervalSince1970: 0)
         let merged = NativeStressMonitorMath.mergeDateSpans([

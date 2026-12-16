@@ -198,11 +198,10 @@ struct NativeStressPage: View {
         )
         let nextHours = timeline.hours.filter { $0.time <= nextNow }
         guard key == dayKey else { return }
-        let summaryHours = NativeStressHistory.excluding(nextHours, timeline.exclusions)
-        let nextLevel = NativeStressResolver.level(hours: summaryHours, days: days, todayKey: key)
-        let nextHigh = NativeStressHistory.timeInHighMinutes(summaryHours)
+        let nextLevel = NativeStressResolver.level(hours: nextHours, days: days, todayKey: key)
+        let nextHigh = NativeStressHistory.timeInHighMinutes(nextHours)
         var minuteMeans: [String: Double] = [:]
-        if let mean = NativeScopeSeries.mean(summaryHours.map(\.value)) {
+        if let mean = NativeScopeSeries.mean(nextHours.map(\.value)) {
             minuteMeans[key] = mean
         }
         if scope != .day {
@@ -249,7 +248,7 @@ struct NativeStressPage: View {
         scrubTime = nil
         timeInHighMinutes = nextHigh
         series = nextSeries
-        let nextToday = NativeStressBandTime.durations(summaryHours)
+        let nextToday = NativeStressBandTime.durations(nextHours)
         todayDurations = nextToday
         let history = await NativeStressBandTime.loadHistory(
             repo: repo,
@@ -617,9 +616,7 @@ enum NativeStressHistory {
                 days: days, sleeps: repo.sleeps, workouts: workouts, calendar: calendar
             )
             if Task.isCancelled { return out }
-            if let mean = NativeScopeSeries.mean(
-                NativeStressHistory.excluding(built.hours, built.exclusions).map(\.value)
-            ) {
+            if let mean = NativeScopeSeries.mean(built.hours.map(\.value)) {
                 out[day.day] = mean
             }
         }

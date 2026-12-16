@@ -2,6 +2,16 @@
 import Combine
 import Foundation
 
+private extension UserDefaults {
+    /// KVO-observable accessor for the single `syncKeepScreenOn` preference. Observing this key
+    /// directly fires ONLY when this preference toggles — unlike `UserDefaults.didChangeNotification`,
+    /// which fires synchronously on every `UserDefaults.set` across the entire app and caused main-
+    /// thread `CFPrefsSearchListSource` lock contention under frequent writes.
+    @objc dynamic var syncKeepScreenOn: Bool {
+        bool(forKey: ScreenIdle.strapSyncKeepAwakeKey)
+    }
+}
+
 /// Holds the screen awake while a strap history sync runs, when Settings → "Keep screen on while syncing"
 /// is on (default OFF). Follows `LiveState.backfilling` for the whole sync, whichever trigger started it
 /// (Sync now, the Sync Strap shortcut, a foreground or periodic sync), and releases the hold the moment the
@@ -18,12 +28,11 @@ final class SyncKeepAwake {
     private init() {}
 
     func attach(to live: LiveState) {
-        let key = ScreenIdle.strapSyncKeepAwakeKey
-        let enabled = NotificationCenter.default
-            .publisher(for: UserDefaults.didChangeNotification)
-            .map { _ in UserDefaults.standard.bool(forKey: key) }
-            .prepend(UserDefaults.standard.bool(forKey: key))
+        let enabled = UserDefaults.standard
+            .publisher(for: \.syncKeepScreenOn, options: [.initial, .new])
+            .removeDuplicates()
         cancellable = live.$backfilling
+            .removeDuplicates()
             .combineLatest(enabled)
             .map { backfilling, on in backfilling && on }
             .removeDuplicates()

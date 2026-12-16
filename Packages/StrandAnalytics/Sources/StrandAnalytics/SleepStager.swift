@@ -2191,9 +2191,18 @@ public enum SleepStager {
         // (cleanRRGapAware) cannot see them - it takes only [Double] and has no clock. Filtering the rows
         // by the same predicate `HRVAnalyzer.rangeFilter` applies keeps the surviving VALUES identical
         // (it is an order-preserving range test), which RespRateGapAwareTests pins.
-        let inBedRows = rr.filter { $0.ts >= start && $0.ts <= end }
+        let sortedRows = rr.filter { $0.ts >= start && $0.ts <= end }
             .sortedByTsStable()
             .filter { Double($0.rrMs) >= HRVAnalyzer.rrMinMs && Double($0.rrMs) <= HRVAnalyzer.rrMaxMs }
+        // Collapse exact consecutive (ts, rrMs) duplicates from live+historical R-R overlap.
+        // Distinct rrMs sharing one timestamp (banked Oura records) are intentionally preserved
+        // so the beat-accuracy gate below continues to catch banked streams.
+        var inBedRows: [RRInterval] = []
+        inBedRows.reserveCapacity(sortedRows.count)
+        for row in sortedRows {
+            if let prev = inBedRows.last, prev.ts == row.ts, prev.rrMs == row.rrMs { continue }
+            inBedRows.append(row)
+        }
 
         // Beat-accuracy gate (#882/#883): RSA needs per-beat-accurate TIMING - each row's wall-clock gap
         // must be ≈ its own R-R value. A BANKED stream (an Oura overnight IBI stamps a whole record of
@@ -2290,13 +2299,17 @@ public enum SleepStager {
         if standardDeviation(detrended) <= 1e-9 { return nan }  // flat → no RSA
 
         // 5. Per ~5-min window peak-pick → 60/anchored-mean(breath interval); median across.
+        // Use 50% overlapping windows on multi-window nights so isolated dropouts or ectopic
+        // rejections do not discard an entire 5-min block when a clean overlapping 5-min span exists.
         let spliceGrid = spliceAtS.map { Int($0 / dt) }
         let minDistSamples = max(2, Int((rsaMinPeakDistanceS * rsaResampleHz).rounded()))
         let windowSamples = max(minDistSamples * 3, Int((rsaWindowS * rsaResampleHz).rounded()))
+        let stepSamples = nGrid > windowSamples ? max(1, windowSamples / 2) : windowSamples
         var perWindowRates: [Double] = []
         var w = 0
         while w < nGrid {
             let wEnd = min(nGrid, w + windowSamples)
+            if nGrid > windowSamples && w > 0 && (wEnd - w) < windowSamples { break }
             // #977: a window straddling a splice is measuring a discontinuity, not a breath. Dropping it
             // costs one window; keeping it puts a fabricated interval into the median. All windows spliced
             // leaves perWindowRates empty and the function returns NaN, which is the honest answer.
@@ -2320,7 +2333,7 @@ public enum SleepStager {
                     }
                 }
             }
-            w += windowSamples
+            w += stepSamples
         }
         if perWindowRates.isEmpty { return nan }
         // Reject estimates outside the canonical consumer band (NaN = "no usable estimate") so the

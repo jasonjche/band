@@ -106,6 +106,31 @@ final class GpsRouteMathTests: XCTestCase {
         _ = RouteMath.decode("\u{0}\u{1}\u{2}")
     }
 
+    func testSmoothedPreservesShortRoutesAndEndpoints() {
+        XCTAssertEqual(RouteMath.smoothed([]), [])
+        XCTAssertEqual(RouteMath.smoothed([a]), [a])
+        XCTAssertEqual(RouteMath.smoothed([a, b]), [a, b])
+
+        let c = RouteMath.LatLng(51.4995, -0.1357)
+        let smoothed = RouteMath.smoothed([a, b, c])
+        XCTAssertEqual(smoothed.first, a)
+        XCTAssertEqual(smoothed.last, c)
+        XCTAssertGreaterThan(smoothed.count, 3)
+    }
+
+    func testSmoothedDampsSharpGpsSpike() {
+        let p0 = RouteMath.LatLng(40.7300, -74.0100)
+        let p1 = RouteMath.LatLng(40.7310, -74.0100)
+        let spike = RouteMath.LatLng(40.7315, -74.0150)
+        let p3 = RouteMath.LatLng(40.7320, -74.0100)
+        let p4 = RouteMath.LatLng(40.7330, -74.0100)
+        let smoothed = RouteMath.smoothed([p0, p1, spike, p3, p4])
+        let maxDeviation = smoothed.map { abs($0.lon - (-74.0100)) }.max() ?? 0
+        XCTAssertLessThan(maxDeviation, 0.004)
+        XCTAssertEqual(smoothed.first, p0)
+        XCTAssertEqual(smoothed.last, p4)
+    }
+
     // MARK: - TrackFilter (untrusted-fix gate; Android parity)
 
     private func fix(_ lat: Double, _ lon: Double, acc: Double, t: Int64) -> RawFix {

@@ -192,6 +192,7 @@ enum NativeMacCommand {
 struct NativeMacRootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var router: NavRouter
+    @EnvironmentObject private var workoutSession: NativeWorkoutSessionController
     @State private var selection: NativeMacSidebarItem = .home
     @State private var paths: [NativeMacSidebarItem: NavigationPath] = {
         Dictionary(uniqueKeysWithValues: NativeMacSidebarItem.allCases.map { ($0, NavigationPath()) })
@@ -218,6 +219,18 @@ struct NativeMacRootView: View {
             )
         } detail: {
             NativeMacDetailStack(item: selection, path: pathBinding(for: selection))
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if workoutSession.isActive && !workoutSession.isPresented {
+                NativeOngoingWorkoutBar()
+                    .frame(maxWidth: 460)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+            }
+        }
+        .sheet(isPresented: $workoutSession.isPresented) {
+            NativeActiveWorkoutView()
+                .frame(minWidth: 420, minHeight: 620)
         }
         .onChangeCompat(of: router.requestedDestination) { dest in
             guard let dest else { return }

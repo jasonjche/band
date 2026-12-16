@@ -800,11 +800,17 @@ final class IntelligenceEngine: ObservableObject {
             runningPassStart = nil
             if pendingForcedRescore {
                 pendingForcedRescore = false
-                // A forced update queued during the upgrade repair owes a normal recent pass,
-                // not another full-history repair (#2606). Its completion belongs to this pass.
-                let followUpDays = preserveUnscoredHistory ? 21 : maxDays
-                Task {
-                    await self.analyzeRecent(maxDays: followUpDays, force: true)
+                if RescoreBackgroundScheduler.isBackgrounded {
+                    RescoreBackgroundScheduler.markRescoreOwed()
+                    RescoreBackgroundScheduler.schedule()
+                    diagnosticSink?("re-score: queued follow-up deferred while backgrounded", nil)
+                } else {
+                    // A forced update queued during the upgrade repair owes a normal recent pass,
+                    // not another full-history repair (#2606). Its completion belongs to this pass.
+                    let followUpDays = preserveUnscoredHistory ? 21 : maxDays
+                    Task {
+                        await self.analyzeRecent(maxDays: followUpDays, force: true)
+                    }
                 }
             }
         }

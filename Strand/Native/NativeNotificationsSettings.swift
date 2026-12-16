@@ -15,25 +15,25 @@ struct NativeNotificationsSettings: View {
     var body: some View {
         List {
             Section {
-                Toggle("Recovery is ready", isOn: $behavior.recoveryReadyNotify)
+                Toggle("Morning Recovery & Sleep", isOn: $behavior.recoveryReadyNotify)
                     .onChangeCompat(of: behavior.recoveryReadyNotify) { on in
                         if on {
                             RecoveryReadyNotifier.requestAuthorization()
-                            model.evaluateDailyNotifications()
+                            model.evaluateDailyNotifications(appInForeground: true)
                         }
                     }
                 Toggle("Health Monitor", isOn: $behavior.healthMonitorNotify)
                     .onChangeCompat(of: behavior.healthMonitorNotify) { on in
                         if on {
                             HealthMonitorNotifier.requestAuthorization()
-                            model.evaluateDailyNotifications()
+                            model.evaluateDailyNotifications(appInForeground: true)
                         }
                     }
                 Toggle("Sleep recorded", isOn: $behavior.sleepRecordedNotify)
                     .onChangeCompat(of: behavior.sleepRecordedNotify) { on in
                         if on {
                             SleepRecordedNotifier.requestAuthorization()
-                            model.evaluateDailyNotifications()
+                            model.evaluateDailyNotifications(appInForeground: true)
                         }
                     }
                 Toggle("Illness early-warning", isOn: $behavior.illnessWatch)
@@ -51,7 +51,7 @@ struct NativeNotificationsSettings: View {
             } header: {
                 Text("Notifications")
             } footer: {
-                Text("Local notifications Band can send. Recovery and Health Monitor default on.")
+                Text("Local notifications Band can send. Morning Recovery & Sleep waits until wake-up is confirmed by movement, elevated heart rate, or 60 min continuously awake so brief mid-night awakenings do not fire early.")
             }
 
             Section {

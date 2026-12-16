@@ -73,4 +73,38 @@ final class RespRateGapAwareTests: XCTestCase {
         let viaRows = raw.filter { $0 >= HRVAnalyzer.rrMinMs && $0 <= HRVAnalyzer.rrMaxMs }
         XCTAssertEqual(viaRange, viaRows)
     }
+
+    /// Live BLE + historical offload overlap can store exact consecutive (ts, rrMs) duplicate rows.
+    /// Collapsing exact duplicates must preserve the breathing rate instead of tripping the
+    /// beat-accuracy gate (which only rejects distinct banked intervals sharing a timestamp).
+    func testExactDuplicateBeatsFromLiveAndHistoricalOverlapStillYieldRate() {
+        let clean = series(beats: 500)
+        // Duplicate every beat to simulate 100% live + historical overlap.
+        let duplicated = clean.flatMap { [$0, $0] }
+        let rate = SleepStager.respRateFromRR(duplicated, start: 0, end: 2_000_000)
+        XCTAssertTrue(rate.isFinite, "exact duplicate overlap must still produce a finite rate")
+        XCTAssertEqual(rate, 15.0, accuracy: 1.5)
+    }
+
+    /// With 50% overlapping 5-min windows, a multi-window night whose dropouts land near the middle
+    /// of each fixed 5-min boundary still recovers clean unspliced windows spanning between gaps.
+    func testOverlappingWindowsRecoverCleanSpansBetweenPeriodicDropouts() {
+        // ~20 min at ~0.9 s/beat (~1340 beats). Put 40s gaps at beats 165 (~2.5m) and 840 (~12.6m),
+        // leaving a ~10 min gap-free stretch in between even if fixed boundaries straddle gaps.
+        var rows: [RRInterval] = []
+        var t = 1_000_000
+        var carryMs = 0.0
+        for i in 0..<1340 {
+            let rr = 900.0 + 60.0 * sin(2.0 * Double.pi * Double(i) * 0.9 / 4.0)
+            carryMs += rr
+            if i == 165 || i == 665 || i == 1165 { t += 40 }
+            rows.append(RRInterval(ts: t, rrMs: Int(rr.rounded())))
+            if carryMs >= 1000 { t += Int(carryMs / 1000); carryMs -= Double(Int(carryMs / 1000)) * 1000 }
+        }
+        // Every non-overlapping 5-min block [0..5], [5..10], [10..15], [15..20] contains or ends near
+        // a dropout (at ~2.5m, ~10m, ~17.5m), yet [2.5..7.5] and [10..15] are 5-min clean spans!
+        let rate = SleepStager.respRateFromRR(rows, start: 0, end: 2_000_000)
+        XCTAssertTrue(rate.isFinite, "overlapping unspliced windows should recover a clean rate")
+        XCTAssertEqual(rate, 15.0, accuracy: 1.5)
+    }
 }

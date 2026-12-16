@@ -575,6 +575,10 @@ final class AppModel: ObservableObject {
                 // v5: recompute the skin-temp suite snapshots (cycle phase + body clock) from the
                 // freshly-scored history so the Health hub cards read a ready result.
                 await self.refreshV5Signals()
+                // Re-evaluate wake-confirmed morning notifications even when `repo.days` values
+                // stayed identical since the prior pass (e.g. recovery scored at wake + 5 min,
+                // wake confirmation crosses threshold at wake + 25–60 min).
+                self.evaluateDailyNotifications()
                 // #836 battery: 30-min BACKSTOP cadence (twin of Android ANALYZE_INTERVAL_MS). The
                 // `force: false` gate above can't skip while the strap streams live HR — the fingerprint
                 // advances every second — so this re-scored the whole 21-day window every 15 min even though
@@ -836,6 +840,7 @@ final class AppModel: ObservableObject {
             await intelligence.analyzeRecent(maxDays: 2)
         }
         await refreshV5Signals()
+        evaluateDailyNotifications()
         #if os(iOS)
         // #980: a strap backfill routinely completes while the app is BACKGROUNDED (it runs as a
         // bluetooth-central, so it stays alive to receive the offload). The only other widget-publish
@@ -2123,7 +2128,7 @@ final class AppModel: ObservableObject {
     /// WHOOP-style daily notifications. Recovery percent and sleep performance come from the
     /// same `NativeBandScores` snapshot the Home rings read, keyed on `NativeDayLogic.logicalToday`
     /// (not a carried prior-day row), so the notification cannot disagree with the ring.
-    func evaluateDailyNotifications() {
+    func evaluateDailyNotifications(appInForeground: Bool = false) {
         Task { [weak self] in
             guard let self else { return }
             let todayKey = NativeDayLogic.logicalToday()
@@ -2151,20 +2156,47 @@ final class AppModel: ObservableObject {
             let isMain = RecoveryReadyNotifier.RecoveryReadyPolicy.isMainSleep(durationMinutes: durationMin)
             let isImportedOrEdited = (main?.userEdited == true)
                 || NativeBandScores.isImported(self.repo.importedSleep[todayKey])
+            let todayRow = self.repo.days.last { $0.day == todayKey }
+            // Extend wake-up across split sleep (waking briefly and falling back asleep within 3h)
+            // so morning notifications wait for the real final wake-up rather than the first segment.
+            let wakeEndTs = main.map { m in
+                RecoveryReadyNotifier.RecoveryReadyPolicy.effectiveWakeEndTs(
+                    mainEndTs: m.endTs,
+                    allTodayBlocks: todaySleeps.map { (start: $0.effectiveStartTs, end: $0.endTs) })
+            }
             let latestPostSleepTs: Int?
-            if let mainEnd = main?.endTs, !isImportedOrEdited, nowSec > mainEnd {
-                latestPostSleepTs = await self.repo.hrSamples(
-                    from: mainEnd, to: nowSec, bucketSeconds: 60
-                ).last?.ts
+            let postSleepMinuteCount: Int
+            let postSleepMedianHr: Double?
+            let postSleepSteps: Int
+            if let wakeEnd = wakeEndTs, !isImportedOrEdited, nowSec > wakeEnd {
+                let buckets = await self.repo.hrSamples(from: wakeEnd, to: nowSec, bucketSeconds: 60)
+                let postSamples = buckets.filter { $0.ts > wakeEnd && $0.bpm > 0 }
+                latestPostSleepTs = postSamples.last?.ts
+                postSleepMinuteCount = postSamples.count
+                let hrValues = postSamples.map(\.bpm)
+                postSleepMedianHr = RecoveryReadyNotifier.RecoveryReadyPolicy.median(hrValues)
+                let strapTicks = await self.repo.strapStepTicks(from: wakeEnd, to: nowSec)
+                let strapSteps = WorkoutSteps.scaledTicks(
+                    strapTicks, ticksPerStep: self.profile.stepTicksPerStep) ?? 0
+                let phoneSteps = await WorkoutPedometer.stepsIfAuthorized(
+                    fromSec: wakeEnd, toSec: nowSec) ?? 0
+                postSleepSteps = max(strapSteps, phoneSteps)
             } else {
                 latestPostSleepTs = nil
+                postSleepMinuteCount = 0
+                postSleepMedianHr = nil
+                postSleepSteps = 0
             }
-            let sleepEnded = RecoveryReadyNotifier.RecoveryReadyPolicy.isSleepConfirmedEnded(
-                sleepEndTs: main?.endTs,
+            let sleepEnded = RecoveryReadyNotifier.RecoveryReadyPolicy.isWakeConfirmed(
+                sleepEndTs: wakeEndTs,
                 nowSec: nowSec,
                 latestSampleTs: latestPostSleepTs,
+                postSleepMinuteCount: postSleepMinuteCount,
+                postSleepMedianHr: postSleepMedianHr,
+                nightRestingHr: todayRow?.restingHr.map(Double.init),
+                postSleepSteps: postSleepSteps,
+                appForegrounded: appInForeground,
                 isImportedOrEdited: isImportedOrEdited)
-            let todayRow = self.repo.days.last { $0.day == todayKey }
             let asleep = NativeDayLogic.asleepMinutes(
                 light: todayRow?.lightMin, deep: todayRow?.deepMin, rem: todayRow?.remMin,
                 totalSleepMin: todayRow?.totalSleepMin)
@@ -2182,6 +2214,8 @@ final class AppModel: ObservableObject {
                 day: todayKey,
                 recovery: scored?.recovery,
                 hrvZ: hrvZ,
+                sleepPerformance: scored?.sleepPerformance,
+                asleepMinutes: asleep,
                 isMainSleep: isMain,
                 sleepEnded: sleepEnded,
                 enabled: self.behavior.recoveryReadyNotify)

@@ -1992,16 +1992,11 @@ enum NativeHomeCharts {
             recovery: recovery,
             smoothRadius: 0
         )
-        // Omit workout and post-workout recovery buckets before smoothing so exercise HR
-        // never spikes the stress line to 3.0 or bleeds into surrounding calm minutes.
-        let exerciseSpans = timeline.exclusions.filter { $0.kind == .workout || $0.kind == .recovery }
-        let nonExercise = timeline.hours.filter { point in
-            !exerciseSpans.contains { span in
-                BandStress.overlaps(bucketTs: point.ts, start: span.startTs, end: span.endTs)
-            }
-        }
+        // Match WHOOP: keep workout and post-workout recovery buckets on the curve so
+        // physiological stress runs continuously through activities. Unlogged walking is
+        // still held to pre-walk calm before the 15-minute smooth.
         let held = holdWalkingStress(
-            hours: nonExercise,
+            hours: timeline.hours,
             activityBuckets: activityBuckets,
             workouts: workouts
         )

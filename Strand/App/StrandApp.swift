@@ -36,6 +36,7 @@ private struct NativeMacAppScene: View {
     @StateObject private var model: AppModel
     @StateObject private var router: NavRouter
     @StateObject private var liftSession: LiftSessionController
+    @StateObject private var workoutSession: NativeWorkoutSessionController
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
     @AppStorage(ChartStyle.storageKey) private var chartStyleRaw = ChartStyle.titanium.rawValue
@@ -58,6 +59,10 @@ private struct NativeMacAppScene: View {
             }
         )
         _liftSession = StateObject(wrappedValue: liftSession)
+        let workoutSession = NativeWorkoutSessionController()
+        workoutSession.attach(model: model)
+        workoutSession.rehydrate()
+        _workoutSession = StateObject(wrappedValue: workoutSession)
     }
 
     var body: some View {
@@ -73,6 +78,7 @@ private struct NativeMacAppScene: View {
             .environmentObject(router)
             .environmentObject(UpdateStore.shared)
             .environmentObject(liftSession)
+            .environmentObject(workoutSession)
             .environment(\.stressNudgeCenter, model.stressNudgeCenter)
             .preferredColorScheme(AppearanceMode.resolve(appearanceRaw).colorScheme)
             .environment(\.locale, AppLanguage.activeLocale)
@@ -83,6 +89,7 @@ private struct NativeMacAppScene: View {
                 await startModel()
             }
             .onChangeCompat(of: scenePhase) { phase in
+                workoutSession.scenePhaseChanged(phase)
                 if phase == .active {
                     Task { await startModel() }
                 }
