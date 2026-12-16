@@ -12,9 +12,26 @@ protocol BackfillStoreWriting: AnyObject {
     func insert(_ streams: Streams, deviceId: String) async throws
         -> (hr: Int, rr: Int, events: Int, battery: Int,
             spo2: Int, skinTemp: Int, resp: Int, gravity: Int)
+    @discardableResult
+    func insert(_ streams: Streams, deviceId: String, cursor: (name: String, value: Int)?) async throws
+        -> (hr: Int, rr: Int, events: Int, battery: Int,
+            spo2: Int, skinTemp: Int, resp: Int, gravity: Int)
     func enqueueRawBatch(_ meta: RawBatchMeta, frames: [[UInt8]]) async throws
     func setCursor(_ name: String, _ value: Int) async throws
     func cursor(_ name: String) async throws -> Int?
+}
+
+extension BackfillStoreWriting {
+    @discardableResult
+    func insert(_ streams: Streams, deviceId: String, cursor: (name: String, value: Int)?) async throws
+        -> (hr: Int, rr: Int, events: Int, battery: Int,
+            spo2: Int, skinTemp: Int, resp: Int, gravity: Int) {
+        let counts = try await insert(streams, deviceId: deviceId)
+        if let cursor {
+            try await setCursor(cursor.name, cursor.value)
+        }
+        return counts
+    }
 }
 
 extension WhoopStore: BackfillStoreWriting {}
@@ -608,6 +625,7 @@ final class Backfiller {
 
         let frames = chunk
         chunk.removeAll(keepingCapacity: true)   // next records accumulate into the next chunk
+        var cursorPersisted = false
 
         if !frames.isEmpty {
             // type-47 HISTORICAL_DATA carries its OWN real-unix timestamp — extractHistoricalStreams
@@ -642,7 +660,7 @@ final class Backfiller {
             let shadowOn = false
             #endif
             let subLag = PuffinExperiment.ppgHrSubLagInterpEnabled
-            let d = await Task.detached(priority: .utility) { () -> DecodedChunk in
+            let d = await Task.detached(priority: .userInitiated) { () -> DecodedChunk in
                 func factsFromParsed(_ parsed: [ParsedFrame], rejected: [[UInt8]]) -> DecodeFacts {
                     DecodeFacts(
                         frames: parsed.map { p in
@@ -919,8 +937,16 @@ final class Backfiller {
             // emission can be measured, since every existing R-R number is taken after the ON CONFLICT key
             // has already absorbed part of it.
             let rrCensus = RrEmissionStats.compute(decoded.rr.map { (ts: $0.ts, rrMs: $0.rrMs) })
+            // Fuse `strap_trim` into the same SQLite write transaction when no post-insert
+            // durability step (reject archive or raw capture) sits between insert and ack, and
+            // no earlier chunk stalled persist. Cuts per-chunk WAL commits in half.
+            let fuseCursor = !persistStalled && rejected.isEmpty && !enableRawCapture
             do {
-                counts = try await store.insert(decoded, deviceId: deviceId)
+                counts = try await store.insert(
+                    decoded,
+                    deviceId: deviceId,
+                    cursor: fuseCursor ? ("strap_trim", Int(trim)) : nil)
+                if fuseCursor { cursorPersisted = true }
                 onBankedOffload(counts)
             } catch {
                 // Diag (#601): the decoded rows couldn't be written — this is the "history stalls but live HR
@@ -1021,15 +1047,21 @@ final class Backfiller {
             return
         }
 
-        do { try await store.setCursor("strap_trim", Int(trim)) } catch {
-            // Diag (#601): decoded (and raw, if on) are durable but the strap_trim cursor write failed. We
-            // return WITHOUT acking — acking now would let the strap trim past records the cursor hasn't
-            // recorded, so on reconnect the offload could replay or skip. Holding the ack keeps it safe; the
-            // strap re-offers this chunk next session. A silent return here was a prime "history won't advance"
-            // suspect with nothing in the log to confirm it.
-            log?("Backfill: failed to write strap_trim cursor (trim=\(trim)): \(error) — holding ack so the strap re-sends this chunk; history won't advance until the cursor write succeeds.")
-            persistStalled = true   // #57
-            return
+        // Skip redundant per-chunk SQLite cursor writes on empty/console-only ENDs (~44% of
+        // chunks on WHOOP 5/MG) once the session has already persisted a cursor — the strap's
+        // own flash cursor advances on our ack, and non-empty chunks persist `strap_trim`
+        // atomically alongside their decoded rows above.
+        if !cursorPersisted && (!frames.isEmpty || lastAckedTrim == nil || trim == 0xFFFFFFFF) {
+            do { try await store.setCursor("strap_trim", Int(trim)) } catch {
+                // Diag (#601): decoded (and raw, if on) are durable but the strap_trim cursor write failed. We
+                // return WITHOUT acking — acking now would let the strap trim past records the cursor hasn't
+                // recorded, so on reconnect the offload could replay or skip. Holding the ack keeps it safe; the
+                // strap re-offers this chunk next session. A silent return here was a prime "history won't advance"
+                // suspect with nothing in the log to confirm it.
+                log?("Backfill: failed to write strap_trim cursor (trim=\(trim)): \(error) — holding ack so the strap re-sends this chunk; history won't advance until the cursor write succeeds.")
+                persistStalled = true   // #57
+                return
+            }
         }
 
         ackTrim(trim, endData)

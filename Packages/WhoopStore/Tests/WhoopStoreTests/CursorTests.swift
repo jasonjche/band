@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import WhoopProtocol
 @testable import WhoopStore
 
 final class CursorTests: XCTestCase {
@@ -43,5 +44,15 @@ final class CursorTests: XCTestCase {
         let rr = try await store.highwater("rr")
         XCTAssertEqual(hr, 100)
         XCTAssertEqual(rr, 200)
+    }
+
+    func testFusedInsertPersistsRowsAndCursor() async throws {
+        let store = try await WhoopStore.inMemory()
+        try await store.upsertDevice(id: "strap-1", mac: nil, name: nil)
+        let streams = Streams(hr: [HRSample(ts: 1_716_400_100, bpm: 62)])
+        let counts = try await store.insert(streams, deviceId: "strap-1", cursor: ("strap_trim", 98765))
+        XCTAssertEqual(counts.hr, 1)
+        let cursor = try await store.cursor("strap_trim")
+        XCTAssertEqual(cursor, 98765)
     }
 }

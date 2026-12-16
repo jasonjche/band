@@ -451,6 +451,20 @@ extension WhoopStore {
                          ppgWaveformPruneEveryRows: WhoopStore.ppgWaveformPruneEveryRows)
     }
 
+    /// Fused single-transaction insert + cursor update for `Backfiller` so each historical chunk
+    /// commits decoded rows and `strap_trim` atomically in one WAL write instead of two.
+    @discardableResult
+    public func insert(_ streams: Streams, deviceId: String, cursor: (name: String, value: Int)?) async throws
+        -> (hr: Int, rr: Int, events: Int, battery: Int,
+            spo2: Int, skinTemp: Int, resp: Int, gravity: Int) {
+        try await insert(streams, deviceId: deviceId,
+                         v18AuxRetentionRows: WhoopStore.v18AuxRetentionRows,
+                         v18AuxPruneEveryRows: WhoopStore.v18AuxPruneEveryRows,
+                         ppgWaveformRetentionRows: WhoopStore.ppgWaveformRetentionRows,
+                         ppgWaveformPruneEveryRows: WhoopStore.ppgWaveformPruneEveryRows,
+                         cursor: cursor)
+    }
+
     /// `insert(_:deviceId:)` with the v31 aux-table cap made explicit. Internal and a SEPARATE overload
     /// rather than a defaulted parameter on the public entry point: `StoreWriting` / `BackfillStoreWriting`
     /// require `insert(_:deviceId:)` exactly, and a Swift witness must match the requirement's parameter
@@ -467,7 +481,8 @@ extension WhoopStore {
                 ppgWaveformRetentionRows: Int = WhoopStore.ppgWaveformRetentionRows,
                 ppgWaveformPruneEveryRows: Int = WhoopStore.ppgWaveformPruneEveryRows,
                 ecgWaveformRetentionRows: Int = WhoopStore.ecgWaveformRetentionRows,
-                ecgWaveformPruneEveryRows: Int = WhoopStore.ecgWaveformPruneEveryRows) async throws
+                ecgWaveformPruneEveryRows: Int = WhoopStore.ecgWaveformPruneEveryRows,
+                cursor: (name: String, value: Int)? = nil) async throws
         -> (hr: Int, rr: Int, events: Int, battery: Int,
             spo2: Int, skinTemp: Int, resp: Int, gravity: Int) {
         // Banked rows, accumulated across batches so the sweep does not run on every one.
@@ -714,6 +729,12 @@ extension WhoopStore {
                     }
                     v18Written += packed.count
                 }
+            }
+            if let cursor {
+                try db.execute(sql: """
+                    INSERT INTO cursors (name, value) VALUES (?, ?)
+                    ON CONFLICT(name) DO UPDATE SET value = excluded.value
+                    """, arguments: [cursor.name, cursor.value])
             }
             return (hr, rr, ev, bat, spo2, skin, resp, grav)
         }
