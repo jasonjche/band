@@ -91,7 +91,7 @@ enum DataBackup {
         panel.prompt = String(localized: "Export")
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = defaultBackupName()
-        panel.allowedContentTypes = backupContentTypes()
+        panel.allowedContentTypes = [.zip]
         panel.isExtensionHidden = false
 
         guard panel.runModal() == .OK, let dest = panel.url else { return .cancelled }
@@ -630,12 +630,12 @@ enum DataBackup {
         }
     }
 
-    /// "Band-backup-2026-06-07.noopbak"
+    /// "Band-backup-2026-06-07.zip"
     private static func defaultBackupName() -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
-        return "Band-backup-\(f.string(from: Date())).noopbak"
+        return "Band-backup-\(f.string(from: Date())).zip"
     }
 
     private static func timestamp() -> String {
@@ -645,15 +645,16 @@ enum DataBackup {
         return f.string(from: Date())
     }
 
-    /// Content types accepted by the export/import panels. Includes the new `.noopbak` (ZIP),
-    /// generic ZIP, and legacy `.sqlite` / `.database` types so older backups keep working.
+    /// Content types accepted by the import panel. Includes `.zip`, `.noopbak`, legacy `.sqlite` /
+    /// `.database`, and `.item` so iOS Files never greys out unregistered `.noopbak` backups.
+    /// `restore(from:)` validates magic bytes (`PK\x03\x04` or SQLite header) before touching data.
     private static func backupContentTypes() -> [UTType] {
-        var types: [UTType] = []
+        var types: [UTType] = [.zip]
         if let noopbak = UTType(filenameExtension: "noopbak") { types.append(noopbak) }
-        types.append(.zip)
         if let sqlite = UTType(filenameExtension: "sqlite") { types.append(sqlite) }
         types.append(.database)
         types.append(.data)
+        types.append(.item)
         return types
     }
 
