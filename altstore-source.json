@@ -33,12 +33,12 @@
         "https://raw.githubusercontent.com/jasonjche/band/main/docs/screenshots/healthspan.png",
         "https://raw.githubusercontent.com/jasonjche/band/main/docs/screenshots/stress.png"
       ],
-      "version": "12.1.2",
-      "buildVersion": "441",
+      "version": "12.1.3",
+      "buildVersion": "442",
       "versionDate": "2026-12-16",
-      "versionDescription": "Band 12.1.2. See the release notes for what changed.",
-      "downloadURL": "https://github.com/jasonjche/band/releases/download/v12.1.2/Band-ios-v12.1.2.ipa",
-      "size": 17827593,
+      "versionDescription": "Band 12.1.3. Fixes AppIcon-Band in sideload builds, exports manual full backups as .zip, and allows .noopbak selection in the iOS restore picker.",
+      "downloadURL": "https://github.com/jasonjche/band/releases/download/v12.1.3/Band-ios-v12.1.3.ipa",
+      "size": 17828175,
       "minOSVersion": "17.0",
       "appPermissions": {
         "entitlements": [
@@ -83,6 +83,15 @@
         }
       ],
       "versions": [
+        {
+          "version": "12.1.3",
+          "buildVersion": "442",
+          "date": "2026-12-16",
+          "localizedDescription": "Band 12.1.3. Fixes AppIcon-Band in sideload builds, exports manual full backups as .zip, and allows .noopbak selection in the iOS restore picker.",
+          "downloadURL": "https://github.com/jasonjche/band/releases/download/v12.1.3/Band-ios-v12.1.3.ipa",
+          "size": 17828175,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "12.1.2",
           "buildVersion": "441",
