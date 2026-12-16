@@ -4,7 +4,7 @@
   "sourceURL": "https://raw.githubusercontent.com/jasonjche/band/main/altstore-source.json",
   "subtitle": "A personal, offline iPhone companion for the WHOOP 5.0 strap.",
   "description": "An AltStore / SideStore source for Band. Add this source for one-tap install and auto-refreshing updates of the sideloaded iOS build.\n\nBand pairs over Bluetooth, keeps every reading on-device, and computes sleep, recovery, strain, stress and the rest locally. There is no account, no server and no telemetry.\n\nBand is a fork of NOOP and is not affiliated with WHOOP.",
-  "iconURL": "https://raw.githubusercontent.com/jasonjche/band/main/StrandiOS/Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png",
+  "iconURL": "https://raw.githubusercontent.com/jasonjche/band/main/StrandiOS/Resources/Assets.xcassets/AppIcon-Band.appiconset/icon_light.png",
   "website": "https://github.com/jasonjche/band",
   "tintColor": "149A78",
   "apps": [
@@ -14,7 +14,7 @@
       "developerName": "Band",
       "subtitle": "Read your own WHOOP 5.0 strap, fully offline.",
       "localizedDescription": "Band talks to a WHOOP 5.0 strap you own directly over Bluetooth — no WHOOP app, no subscription, no cloud. Sleep, recovery, strain, stress and Healthspan are computed on-device and stored only on your iPhone.\n\nSideload builds use bundle id com.bandapp.noop and App Group group.com.bandapp.noop.staging, so Band installs beside an existing NOOP app.\n\nKeep the NOOPWidgets extension enabled when prompted so Home / Lock Screen widgets and Live Activities work.\n\nIndependent and experimental; not affiliated with WHOOP. Source: https://github.com/jasonjche/band",
-      "iconURL": "https://raw.githubusercontent.com/jasonjche/band/main/StrandiOS/Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png",
+      "iconURL": "https://raw.githubusercontent.com/jasonjche/band/main/StrandiOS/Resources/Assets.xcassets/AppIcon-Band.appiconset/icon_light.png",
       "tintColor": "149A78",
       "category": "healthcare-fitness",
       "screenshotURLs": [
